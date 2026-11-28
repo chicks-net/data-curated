@@ -171,8 +171,11 @@ CI and local checks cannot drift: every module found via `go.mod` runs
 `go build ./...`, `go vet ./...`, and `go test -race ./...` (modules that
 hold several standalone `main()` programs are compiled per file instead),
 the standalone programs in `individuals/chicks/blog` are built
-individually, and `gofmt` checks every tracked `.go` file.  Local check:
-`just go-test`
+individually, and `gofmt` checks every tracked `.go` file.  The recipe
+also writes a merged coverage profile (repo-relative paths) to
+`coverage/all.profile`, which `go.yml` uploads to Codecov via OIDC
+(no token secret; `codecov.yml` keeps coverage informational with a PR
+summary comment).  Local check: `just go-test`
 
 Other automated workflows:
 
@@ -184,7 +187,7 @@ Other automated workflows:
 - `scorecards.yml` - OpenSSF Scorecard security posture analysis
 - `auto-assign.yml` - Automatically assigns PRs to the repo owner
 - `codeql.yml` - CodeQL security scanning (Go, Python)
-- `go.yml` - Builds, vets, and tests all Go modules (`go test -race`), plus a gofmt check
+- `go.yml` - Builds, vets, and tests all Go modules (`go test -race`), plus a gofmt check, and uploads the merged coverage profile to Codecov (OIDC auth, informational status)
 - `fuzz.yml` - Weekly scheduled native Go fuzzing of the lottery jackpot-checker (runs `just lottery-fuzz`; seeds run in go.yml)
 - `dependency-review.yml` - Scans dependency changes in PRs for vulnerabilities
 - `gitleaks.yml` - Secret detection

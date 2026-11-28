@@ -368,6 +368,10 @@ add_sound_to_movie input_video input_audio:
 
 # Build, vet, and test all Go code; run by CI (.github/workflows/go.yml)
 # and locally - keep this the single source of truth so the two cannot drift.
+# Also collects a Go coverage profile per testable module (with -race-safe
+# atomic mode), remaps module-path-prefixed paths to repo-relative ones,
+# and merges everything into coverage/all.profile for the Codecov upload
+# (see codecov.yml and the upload step in .github/workflows/go.yml).
 [group('Utility')]
 go-test:
     #!/usr/bin/env bash
@@ -378,6 +382,11 @@ go-test:
 
     echo "{{GREEN}}Building, vetting, and testing all Go modules{{NORMAL}}"
     echo ""
+
+    root=$PWD
+    merged=$root/coverage/all.profile
+    mkdir -p coverage
+    echo "mode: atomic" > "$merged"
 
     modules=$(find . -name go.mod -not -path './.git/*' |
         sed -e 's|^\./||' -e 's|/go.mod$||' -e 's|^go.mod$|.|' | sort)
@@ -420,10 +429,31 @@ go-test:
         else
             # -o /dev/null: 'go build' drops binaries in the module dir
             # otherwise, dirtying the working tree.
+            # Coverage paths in the profile are prefixed with the module
+            # path (e.g. 'lottery-checker/' or 'github.com/chicks/...'),
+            # not the module's repo directory, so rewrite them to
+            # repo-relative paths for Codecov.  Modules with no test
+            # files produce an empty profile and contribute nothing.
+            # -covermode=atomic is required alongside -race.
+            # Escape the dots so the module prefix matches literally
+            # rather than as a regex (dots are the only sed metacharacter
+            # a valid Go module path may contain).  The profile name is
+            # per-module so a stale file cannot leak into the merge, and
+            # the existence guard keeps the recipe robust if go test
+            # cannot write a profile at all.
+            modpath=$(sed -ne 's/^module  *//p' "$module/go.mod")
+            esc=${modpath//./\\.}
+            profile="coverage/${module//\//_}.out"
             (cd "$module" &&
                 go build -o /dev/null ./... &&
                 go vet ./... &&
-                go test -race ./...)
+                go test -race -covermode=atomic \
+                    -coverprofile="$root/$profile" ./...)
+            if [ -f "$root/$profile" ]; then
+                tail -n +2 "$root/$profile" |
+                    sed -e "s|^$esc/|$module/|" >> "$merged"
+                rm "$root/$profile"
+            fi
         fi
     done
 
@@ -455,6 +485,9 @@ go-test:
     fi
 
     echo "{{GREEN}}✓ All Go builds, vets, tests, and formatting checks passed{{NORMAL}}"
+    if [ "$(wc -l < "$merged")" -gt 1 ]; then
+        echo "{{GREEN}}Coverage profile written to coverage/all.profile{{NORMAL}}"
+    fi
 
 # Update dependencies in all Go modules, or one module (e.g. MODULE=lottery);
 # complements Renovate, which only bumps direct deps and skips indirect-only

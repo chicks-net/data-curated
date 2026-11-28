@@ -3,9 +3,10 @@ name: Go
 
 # Builds, vets, and tests every Go module in the repository (discovered via
 # go.mod), plus the standalone Go programs in individuals/chicks/blog that
-# live outside any module, and checks gofmt formatting.  The logic lives in
-# the 'go-test' just recipe so CI and local runs cannot drift; this workflow
-# is a thin wrapper.  Path-filtered so data-only changes skip the run.
+# live outside any module, checks gofmt formatting, and uploads the merged
+# coverage profile to Codecov.  The logic lives in the 'go-test' just recipe
+# so CI and local runs cannot drift; this workflow is a thin wrapper.
+# Path-filtered so data-only changes skip the run.
 
 on:
   push:
@@ -36,6 +37,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # Required for the Codecov upload below: with use_oidc: true, the
+      # Codecov GitHub App verifies the runner's OIDC token, so no
+      # CODECOV_TOKEN secret is needed.
+      id-token: write
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -63,7 +68,21 @@ jobs:
 
       # The go-test recipe discovers modules via go.mod, builds/vets/tests
       # each one (go test -race), handles the multi-main modules and the
-      # standalone blog programs, and checks gofmt - the same command as
+      # standalone blog programs, checks gofmt, and writes the merged
+      # coverage profile to coverage/all.profile - the same command as
       # the local 'just go-test'.
       - name: Build, vet, and test all Go code
         run: just go-test
+
+      # Upload the merged Go coverage profile.  use_oidc authenticates via
+      # the Codecov GitHub App (no token secret).  Real upload failures
+      # fail the job so misconfigurations (e.g. the App not installed)
+      # are loud - except on fork PRs, where GitHub never grants an OIDC
+      # token, so the upload cannot succeed there by design.
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage/all.profile
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}

@@ -24,6 +24,10 @@ individuals/chicks/youtube/tonies2-cache.json
 individuals/github-contrib/daily-ranking/daily-ranking
 individuals/github-contrib/daily-ranking-viewer/daily-ranking-viewer
 
+# Go test coverage (merged profile written by 'just go-test',
+# uploaded to Codecov by .github/workflows/go.yml)
+coverage/
+
 # Python bytecode
 __pycache__/
 
