@@ -435,15 +435,25 @@ go-test:
             # repo-relative paths for Codecov.  Modules with no test
             # files produce an empty profile and contribute nothing.
             # -covermode=atomic is required alongside -race.
+            # Escape the dots so the module prefix matches literally
+            # rather than as a regex (dots are the only sed metacharacter
+            # a valid Go module path may contain).  The profile name is
+            # per-module so a stale file cannot leak into the merge, and
+            # the existence guard keeps the recipe robust if go test
+            # cannot write a profile at all.
             modpath=$(sed -ne 's/^module  *//p' "$module/go.mod")
+            esc=${modpath//./\\.}
+            profile="coverage/${module//\//_}.out"
             (cd "$module" &&
                 go build -o /dev/null ./... &&
                 go vet ./... &&
                 go test -race -covermode=atomic \
-                    -coverprofile="$root/coverage/tmp.out" ./...)
-            tail -n +2 "$root/coverage/tmp.out" |
-                sed -e "s|^$modpath/|$module/|" >> "$merged"
-            rm "$root/coverage/tmp.out"
+                    -coverprofile="$root/$profile" ./...)
+            if [ -f "$root/$profile" ]; then
+                tail -n +2 "$root/$profile" |
+                    sed -e "s|^$esc/|$module/|" >> "$merged"
+                rm "$root/$profile"
+            fi
         fi
     done
 

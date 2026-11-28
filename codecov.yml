@@ -4,8 +4,9 @@
 # Coverage is informational for now: reports are uploaded and summarized
 # in PR comments, but coverage never gates a pull request.  Only the Go
 # modules with tests contribute coverage today (the go-test just recipe
-# writes the merged profile to coverage/all.profile); raising coverage is
-# a future project.
+# writes the merged profile to coverage/all.profile); multi-main module
+# layouts cannot run tests at all (issue #577), and raising coverage is a
+# future project.
 #
 # Schema reference: https://docs.codecov.com/docs/codecovyml-reference
 

@@ -75,13 +75,14 @@ jobs:
         run: just go-test
 
       # Upload the merged Go coverage profile.  use_oidc authenticates via
-      # the Codecov GitHub App (no token secret).  Fork PRs cannot get an
-      # OIDC token from GitHub, so their uploads fail non-fatally via
-      # fail_ci_if_error: false.
+      # the Codecov GitHub App (no token secret).  Real upload failures
+      # fail the job so misconfigurations (e.g. the App not installed)
+      # are loud - except on fork PRs, where GitHub never grants an OIDC
+      # token, so the upload cannot succeed there by design.
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage/all.profile
           disable_search: true
           use_oidc: true
-          fail_ci_if_error: false
+          fail_ci_if_error: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
