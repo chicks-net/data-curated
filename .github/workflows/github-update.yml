@@ -139,7 +139,7 @@ jobs:
         # 28 min for this step, 14.5 min on cmake alone). Cache the .deb
         # closure so pak's own apt-get no-ops. Bump `version` to force a
         # rebuild against the current runner image and mirror versions.
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
           packages: >-
             cmake libcurl4-openssl-dev libfontconfig1-dev libfreetype6-dev
