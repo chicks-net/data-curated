@@ -63,7 +63,16 @@ jobs:
           # git-context failure behind #551 is fixed by GH_REPO above; this
           # now only triggers for genuine API errors, which should not
           # create a possibly-duplicate PR.
-          TODAY="$(date -u +%Y-%m-%d)"
+          # Key "today" on Pacific time, not UTC (#692): the Nov 30 11:42 UTC slot
+          # was backlogged 12.5h and started at 00:19 UTC Dec 1, so `date -u`
+          # rolled over to a fresh day whose grep found nothing — while that
+          # same Pacific afternoon the manual run's PR was already merged.
+          # Local time matches the human "same day" the guard exists for.
+          # Branch, commit, and PR naming consume this same value, so they stay
+          # consistent. Residual hole: a run slipping past Pacific midnight
+          # keys the next local day and proceeds — worst case is the next
+          # day's PR created early, not a same-day duplicate.
+          TODAY="$(TZ=America/Los_Angeles date +%Y-%m-%d)"
           echo "today=$TODAY" >> "$GITHUB_OUTPUT"
           if [ "${FORCE:-}" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
