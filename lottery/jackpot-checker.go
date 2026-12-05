@@ -191,8 +191,14 @@ func initDatabaseAt(path string) (*sql.DB, error) {
 }
 
 func fetchJackpot(gameID int, gameName string) (*JackpotRecord, error) {
+	return fetchJackpotFrom(APIBaseURL, gameID, gameName)
+}
+
+// fetchJackpotFrom does the work of fetchJackpot against any base URL, so
+// tests can point it at an httptest server instead of the real API.
+func fetchJackpotFrom(baseURL string, gameID int, gameName string) (*JackpotRecord, error) {
 	// Construct API URL - fetch just 1 result from page 1
-	url := fmt.Sprintf("%s/%d/1/1", APIBaseURL, gameID)
+	url := fmt.Sprintf("%s/%d/1/1", baseURL, gameID)
 
 	// Create HTTP client with timeout to prevent indefinite blocking
 	client := &http.Client{Timeout: 30 * time.Second}
