@@ -1,8 +1,8 @@
 repo_full_name,emoji_count,commit_count,unique_emojis,emojis_per_commit
-chicks-net/data-curated,546,411,257,1.3284671532846715
-chicks-net/www-chicks-net,522,356,299,1.4662921348314606
+chicks-net/data-curated,549,414,258,1.326086956521739
+chicks-net/www-chicks-net,523,357,299,1.464985994397759
 fini-net/template-repo,485,197,149,2.4619289340101522
-fini-net/gh-observer,393,233,193,1.6866952789699572
+fini-net/gh-observer,394,234,193,1.6837606837606838
 chicks-net/chicks-home,199,124,114,1.6048387096774193
 fini-net/fini-infra,173,107,98,1.6168224299065421
 chicks-net/google-plus-posts-dumper,140,100,97,1.4
@@ -13,4 +13,4 @@ chicks-net/my-user-manuals,82,69,61,1.1884057971014492
 chicks-net/presentation-notes,80,68,64,1.1764705882352942
 chicks-net/ctm,73,43,35,1.697674418604651
 chicks-net/mythical_person_month,73,51,47,1.4313725490196079
-fini-net/cw,65,46,46,1.4130434782608696
+chicks-net/homebrew-chicks,66,50,46,1.32
