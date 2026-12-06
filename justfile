@@ -510,7 +510,7 @@ go-update-modules MODULE="":
     # raw '{{MODULE}}' literal and would otherwise flag SC2157)
     module_arg='{{MODULE}}'
     if [ -n "$module_arg" ]; then
-        if ! echo "$modules" | grep -qx "$module_arg"; then
+        if ! grep -qx -- "$module_arg" <<< "$modules"; then
             echo "{{RED}}Error: '$module_arg' is not a Go module in this repo{{NORMAL}}"
             echo "Known modules:"
             while IFS= read -r m; do echo "  $m"; done <<< "$modules"
@@ -553,18 +553,96 @@ map-restaurants *args:
 analyze-the-tower:
     Rscript analyze-playlog.R
 
+# The Tower playlog source: Google Sheet ID, range, and expected column count
+tower_sheet_id := "1lC0QVth4pCG5ribVqgaI-f9M1DfT9YY-VyIny_4cD8E"
+tower_sheet_range := "PlayLog!A:P"
+tower_columns := "16"
+
+# Fetch The Tower playlog from Google Sheets with gog (FORCE=force skips the shrink guard)
+[group('games')]
+fetch-the-tower FORCE="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    sheet_id="{{ tower_sheet_id }}"
+    sheet_range="{{ tower_sheet_range }}"
+    columns="{{ tower_columns }}"
+    tower_playlog="individuals/chicks/games/the-tower/the_tower_playlog.tsv"
+
+    force_arg="{{ FORCE }}"
+    case "$force_arg" in
+        "") force=false ;;
+        force|--force) force=true ;;
+        *) echo "{{RED}}Unknown option: $force_arg (use force){{NORMAL}}" >&2; exit 1 ;;
+    esac
+
+    if ! command -v gog >/dev/null 2>&1; then
+        echo "{{RED}}gog is not installed (brew install gogcli){{NORMAL}}" >&2
+        exit 1
+    fi
+
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp" "$tmp.padded"' EXIT
+
+    echo "{{GREEN}}Fetching $sheet_range with gog{{NORMAL}}"
+    if ! gog sheets get "$sheet_id" "$sheet_range" --plain > "$tmp"; then
+        echo "{{RED}}gog fetch failed; is gog authenticated? (gog auth){{NORMAL}}" >&2
+        exit 1
+    fi
+
+    # gog trims trailing empty cells; pad every row back to the full width
+    # so the TSV keeps the same shape as the old manual export. Strip any
+    # stray CR (what dos2unix used to do), and fail on rows wider than
+    # expected, which would mean extra columns or a tab/newline in a cell.
+    if ! awk -v n="$columns" '
+        BEGIN { FS = OFS = "\t" }
+        { sub(/\r$/, "") }
+        NF > n { printf "line %d has %d fields (expected %d)\n", NR, NF, n > "/dev/stderr"; bad = 1 }
+        { $n = $n; print }
+        END { exit bad }
+    ' "$tmp" > "$tmp.padded"; then
+        echo "{{RED}}Unexpected row width from gog; refusing to overwrite $tower_playlog{{NORMAL}}" >&2
+        exit 1
+    fi
+
+    # Sanity checks before clobbering the existing TSV
+    if [[ -f "$tower_playlog" ]] && [[ "$(head -n 1 "$tmp.padded")" != "$(head -n 1 "$tower_playlog")" ]]; then
+        echo "{{RED}}Header row changed; refusing to overwrite $tower_playlog{{NORMAL}}" >&2
+        head -n 1 "$tmp.padded" >&2
+        exit 1
+    fi
+    new_lines=$(wc -l < "$tmp.padded" | tr -d ' ')
+    old_lines=0
+    if [[ -f "$tower_playlog" ]]; then
+        old_lines=$(wc -l < "$tower_playlog" | tr -d ' ')
+    fi
+    if (( new_lines < old_lines )); then
+        if [[ "$force" == true ]]; then
+            echo "{{YELLOW}}Fetched $new_lines lines, existing file has $old_lines; overwriting anyway (force){{NORMAL}}"
+        else
+            echo "{{RED}}Fetched $new_lines lines, but $tower_playlog has $old_lines; refusing to overwrite{{NORMAL}}" >&2
+            echo "If the sheet really shrank (e.g. placeholder rows deleted), rerun: just fetch-the-tower force" >&2
+            exit 1
+        fi
+    fi
+
+    mv "$tmp.padded" "$tower_playlog"
+    echo "{{GREEN}}Wrote $new_lines lines to $tower_playlog{{NORMAL}}"
+
 # Update The Tower playlog data and analysis
 [group('games')]
 update-the-tower:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    just branch the-tower-update
+    # Fetch before branching so a failed fetch (gog missing, not
+    # authenticated, sanity check tripped) doesn't leave a stray branch.
+    # Check we're on main first, since the fetch rewrites a tracked file
+    # and `just branch` carries that change onto the new branch.
+    just _main_branch
+    just fetch-the-tower
 
-    tower_playlog="individuals/chicks/games/the-tower/the_tower_playlog.tsv"
-    echo "{{GREEN}}Moving playlog to $tower_playlog{{NORMAL}}"
-    mv ~/Downloads/The\ Tower\ -\ PlayLog.tsv "$tower_playlog"
-    dos2unix "$tower_playlog"
+    just branch the-tower-update
 
     just analyze-the-tower
 

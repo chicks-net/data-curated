@@ -227,7 +227,7 @@ lottery-fuzz FUZZTIME="30s" FUZZTARGET="":
     # discover the targets and loop.  FUZZTARGET short-circuits the loop.
     listing=$(go test -list '^Fuzz' .)
     if [ -n "$fuzztarget" ]; then
-        if ! printf '%s\n' "$listing" | grep -qx "$fuzztarget"; then
+        if ! grep -qx -- "$fuzztarget" <<< "$listing"; then
             echo "{{RED}}Error: no fuzz target named '$fuzztarget'{{NORMAL}}" >&2
             echo "Available targets:" >&2
             printf '%s\n' "$listing" | grep '^Fuzz' | sed 's/^/  /' >&2
