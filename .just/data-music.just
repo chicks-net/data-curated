@@ -188,7 +188,7 @@ language-playlists *args:
         echo "Run 'just fetch-lyrics' and 'just detect-languages' first."
         exit 1
     fi
-    if ! sqlite3 lyrics.db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_languages';" | grep -q 1; then
+    if [[ "$(sqlite3 lyrics.db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_languages';")" != 1 ]]; then
         echo "{{RED}}Error: language detection has not run yet{{NORMAL}}"
         echo "Run 'just detect-languages' first."
         exit 1

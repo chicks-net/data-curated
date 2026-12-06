@@ -510,7 +510,7 @@ go-update-modules MODULE="":
     # raw '{{MODULE}}' literal and would otherwise flag SC2157)
     module_arg='{{MODULE}}'
     if [ -n "$module_arg" ]; then
-        if ! echo "$modules" | grep -qx "$module_arg"; then
+        if ! grep -qx -- "$module_arg" <<< "$modules"; then
             echo "{{RED}}Error: '$module_arg' is not a Go module in this repo{{NORMAL}}"
             echo "Known modules:"
             while IFS= read -r m; do echo "  $m"; done <<< "$modules"
