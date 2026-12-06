@@ -203,13 +203,17 @@ The playlog lives in a Google Sheet (the `PlayLog` tab), and
 by hand and fishing it out of `~/Downloads`. One-time setup is
 `brew install gogcli` plus `gog auth`.
 
-The recipe creates a branch, runs `just fetch-the-tower`, regenerates the
-analysis, and stages the changes. `fetch-the-tower` can also be run on its
-own. It fetches `PlayLog!A:P` into a temp file and pads every row back to
-16 columns, because `gog` trims trailing empty cells. It only replaces
-`the_tower_playlog.tsv` if the fetch succeeded, the header row is
-unchanged, and the line count didn't shrink, so a broken fetch never
-clobbers the committed data.
+The recipe runs `just fetch-the-tower` first (from `main`), then creates
+a branch, regenerates the analysis, and stages the changes, so a failed
+fetch never leaves a stray branch behind. `fetch-the-tower` can also be
+run on its own. It fetches `PlayLog!A:P` into a temp file and pads every
+row back to 16 columns, because `gog` trims trailing empty cells. It only
+replaces `the_tower_playlog.tsv` if the fetch succeeded, the header row is
+unchanged, no row is wider than 16 columns, and the line count didn't
+shrink, so a broken fetch never clobbers the committed data. If the sheet
+legitimately got shorter, `just fetch-the-tower force` skips the shrink
+check. The sheet ID and range live in `tower_sheet_id` and
+`tower_sheet_range` near the top of the recipe in the justfile.
 
 ## Playlog quirks
 

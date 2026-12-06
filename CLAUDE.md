@@ -127,7 +127,7 @@ imports modules from `.just/` directory:
 ### Games commands
 
 - `just analyze-the-tower` - Analyze The Tower playlog data (requires R)
-- `just fetch-the-tower` - Fetch the PlayLog sheet from Google Sheets with `gog` into the_tower_playlog.tsv (pads rows to 16 columns; refuses to overwrite on a failed fetch, changed header, or shrinking line count)
+- `just fetch-the-tower [FORCE]` - Fetch the PlayLog sheet from Google Sheets with `gog` into the_tower_playlog.tsv (pads rows to 16 columns; refuses to overwrite on a failed fetch, changed header, over-wide rows, or shrinking line count — pass `force` to allow shrinking)
 - `just update-the-tower` - Fetch the playlog with `gog` (needs `brew install gogcli` and `gog auth`), regenerate analysis, stage the-tower changes (creates its own branch)
 - `just games-emojis [-v]` - Suggest 3 random emojis not yet used in commit titles touching individuals/chicks/games (`-v`/`--verbose` also lists used emojis with counts)
 
@@ -393,8 +393,8 @@ expected exception: the first `gog`-based update grows the TSV from about
 2,000 to about 3,000 lines because the sheet itself has grown; those extra
 lines are placeholder rows.)
 
-The Tower playlog is a hand-maintained spreadsheet, fetched with `gog`, with known quirks — tiny
-coin values on dissonant runs, `#N/A` tokens, trailing placeholder rows,
+The Tower playlog is a hand-maintained spreadsheet, fetched with `gog`,
+with known quirks — tiny coin values on dissonant runs, `#N/A` tokens, trailing placeholder rows,
 manual-entry row order, and more — documented in the "Playlog quirks"
 section of `individuals/chicks/games/the-tower/README.md`. The analysis
 already handles them, so don't re-flag those quirks on routine update
