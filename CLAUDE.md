@@ -127,7 +127,8 @@ imports modules from `.just/` directory:
 ### Games commands
 
 - `just analyze-the-tower` - Analyze The Tower playlog data (requires R)
-- `just update-the-tower` - Import the playlog export from ~/Downloads, regenerate analysis, stage the-tower changes (creates its own branch)
+- `just fetch-the-tower` - Fetch the PlayLog sheet from Google Sheets with `gog` into the_tower_playlog.tsv (pads rows to 16 columns; refuses to overwrite on a failed fetch, changed header, or shrinking line count)
+- `just update-the-tower` - Fetch the playlog with `gog` (needs `brew install gogcli` and `gog auth`), regenerate analysis, stage the-tower changes (creates its own branch)
 - `just games-emojis [-v]` - Suggest 3 random emojis not yet used in commit titles touching individuals/chicks/games (`-v`/`--verbose` also lists used emojis with counts)
 
 ### GitHub contributor ranking commands
@@ -387,9 +388,12 @@ justfile, or a workflow file shows up in the diff, there's no code to
 review. The useful checks are internal consistency (README numbers vs. the
 new TSV rows), that nothing changed outside the generated markers, and
 that the net TSV line count change is small — new rows should mostly
-replace blank placeholder rows, so a large jump is worth a look.
+replace blank placeholder rows, so a large jump is worth a look. (One
+expected exception: the first `gog`-based update grows the TSV from about
+2,000 to about 3,000 lines because the sheet itself has grown; those extra
+lines are placeholder rows.)
 
-The Tower playlog is a manual spreadsheet export with known quirks — tiny
+The Tower playlog is a hand-maintained spreadsheet, fetched with `gog`, with known quirks — tiny
 coin values on dissonant runs, `#N/A` tokens, trailing placeholder rows,
 manual-entry row order, and more — documented in the "Playlog quirks"
 section of `individuals/chicks/games/the-tower/README.md`. The analysis

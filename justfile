@@ -553,18 +553,69 @@ map-restaurants *args:
 analyze-the-tower:
     Rscript analyze-playlog.R
 
+# Fetch The Tower playlog from Google Sheets with gog (no branch, no analysis)
+[group('games')]
+fetch-the-tower:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    sheet_id="1lC0QVth4pCG5ribVqgaI-f9M1DfT9YY-VyIny_4cD8E"
+    sheet_range="PlayLog!A:P"
+    columns=16
+    tower_playlog="individuals/chicks/games/the-tower/the_tower_playlog.tsv"
+
+    if ! command -v gog >/dev/null 2>&1; then
+        echo "{{RED}}gog is not installed (brew install gogcli){{NORMAL}}" >&2
+        exit 1
+    fi
+
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp" "$tmp.padded"' EXIT
+
+    echo "{{GREEN}}Fetching $sheet_range with gog{{NORMAL}}"
+    if ! gog sheets get "$sheet_id" "$sheet_range" --plain > "$tmp"; then
+        echo "{{RED}}gog fetch failed; is gog authenticated? (gog auth){{NORMAL}}" >&2
+        exit 1
+    fi
+
+    # gog trims trailing empty cells; pad every row back to the full width
+    # so the TSV keeps the same shape as the old manual export.
+    awk -v n="$columns" 'BEGIN { FS = OFS = "\t" } { $n = $n; print }' "$tmp" > "$tmp.padded"
+
+    # Sanity checks before clobbering the existing TSV
+    if [[ -f "$tower_playlog" ]] && [[ "$(head -n 1 "$tmp.padded")" != "$(head -n 1 "$tower_playlog")" ]]; then
+        echo "{{RED}}Header row changed; refusing to overwrite $tower_playlog{{NORMAL}}" >&2
+        head -n 1 "$tmp.padded" >&2
+        exit 1
+    fi
+    new_lines=$(wc -l < "$tmp.padded" | tr -d ' ')
+    old_lines=0
+    if [[ -f "$tower_playlog" ]]; then
+        old_lines=$(wc -l < "$tower_playlog" | tr -d ' ')
+    fi
+    if (( new_lines < old_lines )); then
+        echo "{{RED}}Fetched $new_lines lines but $tower_playlog has $old_lines; refusing to overwrite{{NORMAL}}" >&2
+        exit 1
+    fi
+
+    mv "$tmp.padded" "$tower_playlog"
+    echo "{{GREEN}}Wrote $new_lines lines to $tower_playlog{{NORMAL}}"
+
 # Update The Tower playlog data and analysis
 [group('games')]
 update-the-tower:
     #!/usr/bin/env bash
     set -euo pipefail
 
+    # Fail before creating a branch if the fetch can't possibly work
+    if ! command -v gog >/dev/null 2>&1; then
+        echo "{{RED}}gog is not installed (brew install gogcli){{NORMAL}}" >&2
+        exit 1
+    fi
+
     just branch the-tower-update
 
-    tower_playlog="individuals/chicks/games/the-tower/the_tower_playlog.tsv"
-    echo "{{GREEN}}Moving playlog to $tower_playlog{{NORMAL}}"
-    mv ~/Downloads/The\ Tower\ -\ PlayLog.tsv "$tower_playlog"
-    dos2unix "$tower_playlog"
+    just fetch-the-tower
 
     just analyze-the-tower
 

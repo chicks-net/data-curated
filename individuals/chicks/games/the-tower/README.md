@@ -195,9 +195,25 @@ Latest dissonant run per tier and category. `Pct of Max` = Finish Wave / Max Wav
 
 <!-- RECENT-DISSONANT-STATS-END -->
 
+## Updating the data
+
+The playlog lives in a Google Sheet (the `PlayLog` tab), and
+`just update-the-tower` pulls it straight down with
+[`gog`](https://github.com/steipete/gogcli) — no more downloading a TSV
+by hand and fishing it out of `~/Downloads`. One-time setup is
+`brew install gogcli` plus `gog auth`.
+
+The recipe creates a branch, runs `just fetch-the-tower`, regenerates the
+analysis, and stages the changes. `fetch-the-tower` can also be run on its
+own. It fetches `PlayLog!A:P` into a temp file and pads every row back to
+16 columns, because `gog` trims trailing empty cells. It only replaces
+`the_tower_playlog.tsv` if the fetch succeeded, the header row is
+unchanged, and the line count didn't shrink, so a broken fetch never
+clobbers the committed data.
+
 ## Playlog quirks
 
-The playlog is a manual spreadsheet export from the game, and
+The playlog is a hand-entered spreadsheet (fetched with `gog`), and
 `analysis/analyze-playlog.R` already accounts for everything below. None
 of these are defects, and reviewers of routine update PRs shouldn't flag
 them:
