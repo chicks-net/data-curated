@@ -124,6 +124,13 @@ imports modules from `.just/` directory:
 - `just lyrics-status` - Show lyrics database statistics
 - `just lyrics-db` - Open lyrics.db in Datasette browser
 
+### PDF scans commands
+
+- `just fetch-pdf-metadata [FOLDER_ID]` - Fetch PDF file metadata from a Google Drive folder via `gog` (defaults to `folder_id` in `config.toml`; `--no-recurse` disables subfolder recursion)
+- `just pdf-scans-test` - Run the fetch-pdfs.py unit tests
+- `just pdf-scans-db` - Open pdfs.db in Datasette browser
+- `just pdf-scans-status` - Show database statistics (totals, trashed count, files by year, largest files; warns when the last fetch recorded failures)
+
 ### Games commands
 
 - `just analyze-the-tower` - Analyze The Tower playlog data (requires R)
@@ -317,6 +324,16 @@ The repository contains Python programs for data fetching and processing:
   - Skips `en` and low-confidence detections by default (`--include-english` / `--include-low-confidence` opt in)
   - spotipy dependency declared via PEP 723 inline metadata (uv auto-installs); Spotify credentials come from gitignored .env
   - See individuals/chicks/music/spotify/README.md for full documentation
+- `individuals/chicks/pdf-scans/fetch-pdfs.py` - Fetches scanned PDF metadata from Google Drive via gogcli (`gog drive ls`)
+  - Run with: `just fetch-pdf-metadata` (preferred) or `cd individuals/chicks/pdf-scans && uv run fetch-pdfs.py`
+  - Stores file metadata in `individuals/chicks/pdf-scans/pdfs.db` SQLite database
+  - Collects: file size, created/modified time, trashed status, links, md5 checksum, etc. (no OCR, no downloads; `application/pdf` only)
+  - File, folder, and last-modifying-user names are stored as SHA-256 hashes, never in cleartext — the repo is public; the free-text `description` field is not collected at all
+  - Drive access via gogcli's bundled OAuth: one-time `brew install gogcli` + `gog auth`, no Google Cloud project or OAuth client setup
+  - Reads `config.toml` for default `folder_id` and `recurse` setting; recurses subfolders by default
+  - Stdlib only; no third-party dependencies
+  - Unit tests in `test_fetch_pdfs.py` (run with `just pdf-scans-test`)
+  - See individuals/chicks/pdf-scans/README.md for full documentation
 
 ### R analysis scripts
 
