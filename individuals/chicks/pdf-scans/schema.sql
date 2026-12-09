@@ -1,5 +1,6 @@
 -- schema.sql — schema-only dump of pdfs.db for documentation.
--- The live database (pdfs.db) is created by fetch-pdfs.py on first run.
+-- The live database (pdfs.db) is created by fetch-pdfs.py on first run;
+-- the page_counts table is added by count-pages.py.
 -- Filenames and folder names are stored as SHA-256 hashes (name_hash),
 -- never in cleartext: scanned-PDF names are frequently personally
 -- identifying, and the database is committed to this repository.
@@ -21,6 +22,15 @@ CREATE TABLE files (
     last_modifying_user_email_hash TEXT,    -- SHA-256 of the email
     parent_folder_id TEXT,
     fetched_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE page_counts (
+    file_id TEXT PRIMARY KEY,                -- Drive file ID (files.id)
+    page_count INTEGER,                      -- pages in the PDF (nullable)
+    status TEXT,                             -- ok | encrypted | unparseable | error
+    error TEXT,                              -- one-line failure detail
+    md5_checksum TEXT,                       -- checksum counted; NULL = transient failure
+    counted_at TEXT                          -- ISO 8601 timestamp of this count
 );
 
 CREATE TABLE folders (

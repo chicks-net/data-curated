@@ -127,9 +127,11 @@ imports modules from `.just/` directory:
 ### PDF scans commands
 
 - `just fetch-pdf-metadata [FOLDER_ID]` - Fetch PDF file metadata from a Google Drive folder via `gog` (defaults to `folder_id` in `config.toml`; `--no-recurse` disables subfolder recursion)
-- `just pdf-scans-test` - Run the fetch-pdfs.py unit tests
+- `just count-pdf-pages` - Count pages in scanned PDFs by downloading each file temporarily via `gog` (incremental: unchanged files are skipped; `--limit N` smoke tests, `--dry-run` shows the plan, `--retry-errors` re-attempts encrypted/unparseable files)
+- `just analyze-pdf-pages` - Graph pages scanned per month and cumulatively over time (requires R)
+- `just pdf-scans-test` - Run the pdf-scans unit tests (fetch + page counter)
 - `just pdf-scans-db` - Open pdfs.db in Datasette browser
-- `just pdf-scans-status` - Show database statistics (totals, trashed count, files by year, largest files; warns when the last fetch recorded failures)
+- `just pdf-scans-status` - Show database statistics (totals, pages counted, trashed count, files by year, largest files; warns when the last fetch recorded failures)
 
 ### Games commands
 
@@ -334,6 +336,14 @@ The repository contains Python programs for data fetching and processing:
   - Stdlib only; no third-party dependencies
   - Unit tests in `test_fetch_pdfs.py` (run with `just pdf-scans-test`)
   - See individuals/chicks/pdf-scans/README.md for full documentation
+- `individuals/chicks/pdf-scans/count-pages.py` - Counts pages in the scanned PDFs recorded in pdfs.db
+  - Run with: `just count-pdf-pages` (preferred) or `cd individuals/chicks/pdf-scans && uv run count-pages.py`
+  - Downloads each PDF to a throwaway temp file via `gog drive download`, counts pages with pypdf, deletes the download immediately — no contents are persisted, only the integer page count in the `page_counts` table
+  - Incremental by MD5 checksum: unchanged files are never re-downloaded; transient download failures store NULL md5 and retry automatically; unparseable/encrypted PDFs get a `status` row and only re-attempt with `--retry-errors`
+  - pypdf dependency declared via PEP 723 inline metadata (uv auto-installs)
+  - Unit tests in `test_count_pages.py` (run with `just pdf-scans-test`)
+  - Graphs pages over time via `pdf-pages-analysis/analyze-pdf-pages.R` (`just analyze-pdf-pages`, requires R)
+  - See individuals/chicks/pdf-scans/README.md for full documentation
 
 ### R analysis scripts
 
@@ -368,6 +378,10 @@ The repository contains R scripts for statistical analysis and visualization.
   - Uses `lottery/jackpots.db` (populated by `just fetch-jackpots`)
   - Generates 4 visualizations: trends, cash percentage, distribution, changes
   - See lottery/jackpots-analysis/README.md for details
+- `individuals/chicks/pdf-scans/pdf-pages-analysis/analyze-pdf-pages.R` - Analyzes pages scanned over time
+  - Run with: `just analyze-pdf-pages`
+  - Uses `pdfs.db` (page counts populated by `just count-pdf-pages`)
+  - Generates 2 visualizations: pages per month and cumulative pages over time
 - `individuals/chicks/github/contributions-analysis/analyze-contributions.R` - Analyzes GitHub contribution trends
   - Run with: `just analyze-contributions`
   - Uses `contributions.db` (populated by `just fetch-contributions`)
