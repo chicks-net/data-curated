@@ -23,6 +23,15 @@ first_week_days <- 7        # days 1-7 project from a trailing pace
 trailing_window_days <- 10  # size of the trailing pace window
 projection_bar_width <- 25  # grey cap width in days (approximately one month)
 
+# Y-axis labels for the monthly plot: always multiples of 100, using the
+# smallest step (100, 200, 500, 1000, ...) that keeps it to ~8 labels
+monthly_y_breaks <- function(limits) {
+  steps <- 100 * c(1, 2, 5, 10, 20, 50, 100)
+  top <- max(limits, na.rm = TRUE)
+  step <- steps[which(top / steps <= 8)[1]]
+  seq(0, ceiling(top / step) * step, by = step)
+}
+
 # Connect to database
 cat("Connecting to database:", db_path, "\n")
 con <- dbConnect(SQLite(), db_path)
@@ -497,7 +506,8 @@ p3 <- p3 +
     y = "Contributions per Month",
     caption = paste0("Total contributions: ", format(total_contributions, big.mark = ","), " | Database last updated: ", last_updated_formatted)
   ) +
-    scale_y_continuous(minor_breaks = seq(0, 1e6, 100)) +
+  scale_y_continuous(breaks = monthly_y_breaks,
+                     minor_breaks = seq(0, 1e6, 100)) +
   theme_minimal() +
   theme(
     plot.title = element_text(size = 16, face = "bold"),
