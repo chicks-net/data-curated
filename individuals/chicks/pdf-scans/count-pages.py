@@ -13,8 +13,8 @@ metadata-only; this is the one deliberately scoped step past that limit
 The database is the cache:
 
 - rows are keyed by file id; ``md5_checksum`` records the Drive checksum that was counted, so unchanged files are never re-downloaded
-- a count that failed with an error stores ``NULL`` md5 and is retried automatically on the next run (transient failures self-heal)
-- encrypted or unparseable PDFs are recorded with a ``status`` instead of failing the run; ``--retry-errors`` re-attempts them on demand
+- transient failures (download errors) store ``NULL`` md5 and are retried automatically on the next run, so they self-heal
+- unparseable or encrypted PDFs record their checksum and a ``status`` instead of a page count; ``--retry-errors`` re-attempts them on demand
 
 Run with: uv run count-pages.py (uv auto-installs pypdf via the inline
 script metadata), or `just count-pdf-pages`. Re-runs are incremental.
@@ -44,6 +44,9 @@ MAX_ERROR_LEN = 200
 
 STATUS_OK = "ok"
 STATUS_ENCRYPTED = "encrypted"
+STATUS_UNPARSEABLE = "unparseable"
+# Transient failure (e.g. a download error): retried automatically on
+# the next run via the NULL-md5 rule, so it gets its own status.
 STATUS_ERROR = "error"
 
 
@@ -123,7 +126,9 @@ def files_needing_counts(retry_errors: bool) -> list[dict[str, Any]]:
 
 
 def counted_files_summary() -> dict[str, int]:
-    """Return (counted, uncounted) totals over active files for reporting."""
+    """Return totals over active files for reporting: how many have a
+    usable page count, their summed pages, and the active file count.
+    """
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute(
             """
@@ -176,6 +181,24 @@ def shorten_error(exc: BaseException) -> str:
     return text
 
 
+def ensure_pypdf_available() -> None:
+    """Exit with a helpful message when pypdf is not importable.
+
+    Checked once at startup so a missing dependency fails fast instead
+    of recording a per-file error row after every download.
+    """
+    try:
+        import pypdf  # noqa: F401  pylint: disable=unused-import
+    except ImportError:
+        print(
+            "Error: pypdf is not installed.\n"
+            "Run via: uv run count-pages.py (uv auto-installs it from\n"
+            "the inline script metadata) or: pip install pypdf",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 def count_pdf_pages(path: Path) -> tuple[Optional[int], str, Optional[str]]:
     """Count pages in one PDF on disk.
 
@@ -185,8 +208,10 @@ def count_pdf_pages(path: Path) -> tuple[Optional[int], str, Optional[str]]:
 
     Encrypted files get one empty-user-password attempt, which covers the
     common permissions-only encryption; files that stay locked are
-    reported as 'encrypted' rather than 'error' so the next run can skip
-    them without --retry-errors.
+    reported as 'encrypted'. PDFs pypdf cannot parse are 'unparseable' —
+    a condition of the file itself, so those rows record the checksum and
+    are not retried without --retry-errors (unlike transient 'error'
+    rows, which re-qualify automatically on the next run).
     """
     try:
         from pypdf import PdfReader
@@ -200,13 +225,13 @@ def count_pdf_pages(path: Path) -> tuple[Optional[int], str, Optional[str]]:
     try:
         reader = PdfReader(path)
     except Exception as exc:  # noqa: BLE001 - pypdf raises a wide range
-        return None, STATUS_ERROR, shorten_error(exc)
+        return None, STATUS_UNPARSEABLE, shorten_error(exc)
 
     if not reader.is_encrypted:
         try:
             return len(reader.pages), STATUS_OK, None
         except Exception as exc:  # noqa: BLE001
-            return None, STATUS_ERROR, shorten_error(exc)
+            return None, STATUS_UNPARSEABLE, shorten_error(exc)
 
     try:
         reader.decrypt("")
@@ -275,8 +300,10 @@ def process_file(
         if dest.exists():
             dest.unlink()
 
-    # Record the checksum only for counts that succeeded; error rows keep
-    # NULL so the next run automatically re-attempts them.
+    # Transient failures (STATUS_ERROR, e.g. download problems) store NULL
+    # md5 so the next run automatically re-attempts them; parse failures
+    # are a condition of the file's checksum, so unparseable rows record
+    # it and only come back with --retry-errors (like encrypted files).
     md5 = row["md5_checksum"] if status != STATUS_ERROR else None
     store_page_count(file_id, page_count, status, error, md5, counted_at)
     return page_count or 0, status, size_bytes
@@ -298,7 +325,14 @@ def human_bytes(n: float) -> str:
 
 def run(rows: Sequence[dict[str, Any]], counted_at: str) -> dict[str, int]:
     """Count every file in rows; return a summary dict."""
-    stats = {"counted": 0, "encrypted": 0, "errors": 0, "pages": 0, "bytes": 0}
+    stats = {
+        "counted": 0,
+        "encrypted": 0,
+        "unparseable": 0,
+        "errors": 0,
+        "pages": 0,
+        "bytes": 0,
+    }
     with tempfile.TemporaryDirectory(prefix="pdf-pages-") as tmp:
         tmp_dir = Path(tmp)
         for i, row in enumerate(rows, 1):
@@ -329,6 +363,9 @@ def run(rows: Sequence[dict[str, Any]], counted_at: str) -> dict[str, int]:
             elif status == STATUS_ENCRYPTED:
                 stats["encrypted"] += 1
                 print(f"[{i}/{len(rows)}] {short_id}: encrypted, skipped")
+            elif status == STATUS_UNPARSEABLE:
+                stats["unparseable"] += 1
+                print(f"[{i}/{len(rows)}] {short_id}: unparseable, skipped")
             else:
                 stats["errors"] += 1
                 print(f"[{i}/{len(rows)}] {short_id}: failed", file=sys.stderr)
@@ -355,8 +392,8 @@ def main() -> None:
         "--retry-errors",
         action="store_true",
         help=(
-            "Re-attempt encrypted and previously-failed counts even when "
-            "the file's checksum has not changed."
+            "Re-attempt encrypted and unparseable PDFs even when the "
+            "file's checksum has not changed."
         ),
     )
     parser.add_argument(
@@ -368,6 +405,7 @@ def main() -> None:
 
     ensure_database_ready()
     ensure_gog_available()
+    ensure_pypdf_available()
     create_page_counts_table()
 
     rows = files_needing_counts(retry_errors=args.retry_errors)
@@ -404,8 +442,9 @@ def main() -> None:
 
     if not rows:
         print("Nothing to do — every active file already has a page count.")
-        print("Re-run with --retry-errors to re-attempt encrypted files,")
-        print("or with 'just fetch-pdf-metadata' first to pick up new files.")
+        print("Re-run with --retry-errors to re-attempt encrypted or")
+        print("unparseable files, or with 'just fetch-pdf-metadata' first")
+        print("to pick up new files.")
         sys.exit(0)
 
     started = datetime.now(timezone.utc)
@@ -421,6 +460,8 @@ def main() -> None:
     )
     if stats["encrypted"]:
         print(f"{stats['encrypted']} encrypted file(s) recorded (skipped)")
+    if stats["unparseable"]:
+        print(f"{stats['unparseable']} unparseable PDF(s) recorded (skipped)")
     if stats["errors"]:
         print(
             f"{stats['errors']} file(s) failed; they will be retried on "

@@ -105,9 +105,9 @@ just fetch-pdf-metadata --no-recurse
 | ------ | ---- | ----------- |
 | file_id | TEXT | Drive file ID (primary key; matches `files.id`) |
 | page_count | INTEGER | Pages in the PDF (NULL when counting failed) |
-| status | TEXT | `ok`, `encrypted`, or `error` |
+| status | TEXT | `ok`, `encrypted`, `unparseable`, or `error` (transient download failure) |
 | error | TEXT | One-line failure detail (NULL on success) |
-| md5_checksum | TEXT | Drive checksum that was counted (NULL for failed attempts, so they retry) |
+| md5_checksum | TEXT | Drive checksum that was counted; NULL for transient failures, so they retry automatically |
 | counted_at | TEXT | ISO 8601 timestamp of this count |
 
 ### folders table
@@ -148,14 +148,15 @@ cd individuals/chicks/pdf-scans
 uv run count-pages.py                 # count what is missing
 uv run count-pages.py --dry-run       # show what would be downloaded
 uv run count-pages.py --limit 3       # smoke test on 3 files
-uv run count-pages.py --retry-errors  # re-attempt encrypted/failed files
+uv run count-pages.py --retry-errors  # re-attempt encrypted/unparseable files
 ```
 
 The database is the cache: `page_counts.md5_checksum` records the Drive
 checksum that was counted, so unchanged files are never re-downloaded.
-Failed attempts store NULL and are retried automatically on the next
-run; encrypted or unparseable PDFs are recorded with a `status` and are
-only re-attempted with `--retry-errors`.
+Transient failures (download errors) store NULL and are retried
+automatically on the next run; unparseable or encrypted PDFs are
+conditions of the file itself, so they record their checksum and are
+only re-attempted with `--retry-errors` (or when the checksum changes).
 
 ### Analyze pages over time
 
@@ -168,6 +169,9 @@ Rscript analyze-pdf-pages.R
 
 Generates `pages-by-month.png` (pages scanned per month) and
 `pages-cumulative.png` (running total), plus summary statistics.
+Months bucket by Drive `created_time` — when each scan was created in
+Drive — which approximates when it was scanned and uploaded, not the
+date printed on the document itself.
 
 ### View in Datasette
 
@@ -245,7 +249,7 @@ slowest part of the run; the per-folder PDF listings only touch the subtree.
 Drive metadata has no page-count field, so `count-pages.py` is the one
 deliberate step past the metadata-only limit:
 
-1. Finds active files whose count is missing or stale (checksum changed since the last count, or the last attempt failed).
+1. Finds active files whose count is missing or stale (checksum changed since the last count, or the last attempt was a transient download failure).
 2. Downloads each PDF to a throwaway temp file via `gog drive download <id> --out <temp> --overwrite`.
 3. Counts pages with [pypdf](https://pypi.org/project/pypdf/), then deletes the temp file immediately — nothing is persisted but the integer.
 4. Upserts a `page_counts` row; encrypted and unparseable PDFs get a `status` instead of failing the run.

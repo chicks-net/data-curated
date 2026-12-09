@@ -84,10 +84,15 @@ pdf-scans-status:
         TRASHED=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM files WHERE trashed=1;")
         ACTIVE=$((TOTAL - TRASHED))
         echo "{{BLUE}}Total files:{{NORMAL}} $TOTAL  (active: $ACTIVE, trashed: $TRASHED)"
-        PAGES=$(sqlite3 "$DB_FILE" "SELECT COALESCE(SUM(p.page_count), 0) FROM page_counts p JOIN files f ON f.id = p.file_id WHERE f.trashed = 0 AND p.page_count IS NOT NULL;" 2>/dev/null || echo "")
-        COUNTED=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM page_counts p JOIN files f ON f.id = p.file_id WHERE f.trashed = 0 AND p.page_count IS NOT NULL;" 2>/dev/null || echo "")
-        if [ -n "$COUNTED" ] && [ "$COUNTED" != "0" ]; then
-            echo "{{BLUE}}Pages counted:{{NORMAL}} $PAGES across $COUNTED of $ACTIVE file(s) (run 'just count-pdf-pages' to fill the rest)"
+        # page_counts exists only after the first 'just count-pdf-pages';
+        # check for the table explicitly rather than swallowing sqlite errors
+        if sqlite3 "$DB_FILE" "SELECT 1 FROM page_counts LIMIT 1;" >/dev/null 2>&1; then
+            PAGES_ROW=$(sqlite3 "$DB_FILE" "SELECT COUNT(*), COALESCE(SUM(p.page_count), 0) FROM page_counts p JOIN files f ON f.id = p.file_id WHERE f.trashed = 0 AND p.page_count IS NOT NULL;")
+            COUNTED=$(echo "$PAGES_ROW" | cut -d'|' -f1)
+            PAGES=$(echo "$PAGES_ROW" | cut -d'|' -f2)
+            if [ "$COUNTED" != "0" ]; then
+                echo "{{BLUE}}Pages counted:{{NORMAL}} $PAGES across $COUNTED of $ACTIVE file(s) (run 'just count-pdf-pages' to fill the rest)"
+            fi
         fi
         echo ""
         echo "{{BLUE}}Files by year (created, excluding trashed):{{NORMAL}}"

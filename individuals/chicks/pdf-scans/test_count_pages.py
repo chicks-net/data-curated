@@ -15,6 +15,7 @@ test_fetch_pdfs.py).
 
 import importlib.util
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,6 +168,15 @@ class NeedsCountsTest(TempDbTestCase):
         self.assertEqual(count_pages.files_needing_counts(False), [])
         self.assertEqual(self.ids(count_pages.files_needing_counts(True)), {"fileA"})
 
+    def test_unparseable_row_needs_retry_errors(self) -> None:
+        # Unparseable rows record their checksum, so like encrypted ones
+        # they are only re-attempted with --retry-errors (or a checksum
+        # change) — a corrupt PDF is not re-downloaded on every run.
+        self.add_file("fileA", md5="cafe")
+        self.add_count("fileA", page_count=None, status="unparseable", md5="cafe")
+        self.assertEqual(count_pages.files_needing_counts(False), [])
+        self.assertEqual(self.ids(count_pages.files_needing_counts(True)), {"fileA"})
+
     def test_trashed_files_are_skipped(self) -> None:
         self.add_file("fileA", trashed=1)
         self.assertEqual(count_pages.files_needing_counts(False), [])
@@ -203,13 +213,13 @@ class CountPdfPagesTest(unittest.TestCase):
             )
 
     @unittest.skipUnless(HAS_PYPDF, "pypdf not installed")
-    def test_garbage_is_an_error_not_a_crash(self) -> None:
+    def test_garbage_is_unparseable_not_a_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "garbage.pdf"
             path.write_bytes(b"this is not a pdf")
             page_count, status, error = count_pages.count_pdf_pages(path)
             self.assertIsNone(page_count)
-            self.assertEqual(status, count_pages.STATUS_ERROR)
+            self.assertEqual(status, count_pages.STATUS_UNPARSEABLE)
             self.assertTrue(error)
 
 
@@ -265,6 +275,26 @@ class ProcessFileTest(TempDbTestCase):
         self.assertIn("boom", stored[3])
 
     @unittest.skipUnless(HAS_PYPDF, "pypdf not installed")
+    def test_unparseable_records_md5_for_skip(self) -> None:
+        # Parse failures are a condition of the file's checksum: the md5
+        # is recorded so the file is not re-downloaded on every run.
+        row = {"id": "fileA", "md5_checksum": "cafe", "size_bytes": 123}
+
+        def _garbage(file_id: str, dest: Path) -> None:
+            dest.write_bytes(b"this is not a pdf")
+
+        with mock.patch.object(count_pages, "gog_download", _garbage):
+            pages, status, _ = count_pages.process_file(
+                row, self.workdir, "2026-01-01T00:00:00Z"
+            )
+        self.assertEqual((pages, status), (0, count_pages.STATUS_UNPARSEABLE))
+        with sqlite3.connect(count_pages.DB_PATH) as conn:
+            stored = conn.execute(
+                "SELECT page_count, status, md5_checksum FROM page_counts"
+            ).fetchone()
+        self.assertEqual(stored, (None, "unparseable", "cafe"))
+
+    @unittest.skipUnless(HAS_PYPDF, "pypdf not installed")
     def test_temp_download_is_deleted(self) -> None:
         row = {"id": "fileA", "md5_checksum": "cafe", "size_bytes": 123}
         with mock.patch.object(count_pages, "gog_download", self.fake_download(1)):
@@ -291,6 +321,21 @@ class StorePageCountTest(TempDbTestCase):
                 "SELECT page_count, md5_checksum FROM page_counts"
             ).fetchall()
         self.assertEqual(rows, [(9, "beef")])
+
+
+class EnsurePypdfTest(unittest.TestCase):
+    """ensure_pypdf_available fails fast when pypdf is missing."""
+
+    def test_exits_when_pypdf_missing(self) -> None:
+        # A None entry in sys.modules makes 'import pypdf' raise ImportError.
+        with mock.patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(SystemExit) as ctx:
+                count_pages.ensure_pypdf_available()
+        self.assertEqual(ctx.exception.code, 1)
+
+    @unittest.skipUnless(HAS_PYPDF, "pypdf not installed")
+    def test_passes_when_pypdf_available(self) -> None:
+        count_pages.ensure_pypdf_available()  # must not raise
 
 
 class ShortenErrorTest(unittest.TestCase):

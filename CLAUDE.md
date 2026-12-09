@@ -127,7 +127,7 @@ imports modules from `.just/` directory:
 ### PDF scans commands
 
 - `just fetch-pdf-metadata [FOLDER_ID]` - Fetch PDF file metadata from a Google Drive folder via `gog` (defaults to `folder_id` in `config.toml`; `--no-recurse` disables subfolder recursion)
-- `just count-pdf-pages` - Count pages in scanned PDFs by downloading each file temporarily via `gog` (incremental: unchanged files are skipped; `--limit N` smoke tests, `--dry-run` shows the plan, `--retry-errors` re-attempts encrypted/failed files)
+- `just count-pdf-pages` - Count pages in scanned PDFs by downloading each file temporarily via `gog` (incremental: unchanged files are skipped; `--limit N` smoke tests, `--dry-run` shows the plan, `--retry-errors` re-attempts encrypted/unparseable files)
 - `just analyze-pdf-pages` - Graph pages scanned per month and cumulatively over time (requires R)
 - `just pdf-scans-test` - Run the pdf-scans unit tests (fetch + page counter)
 - `just pdf-scans-db` - Open pdfs.db in Datasette browser
@@ -339,7 +339,7 @@ The repository contains Python programs for data fetching and processing:
 - `individuals/chicks/pdf-scans/count-pages.py` - Counts pages in the scanned PDFs recorded in pdfs.db
   - Run with: `just count-pdf-pages` (preferred) or `cd individuals/chicks/pdf-scans && uv run count-pages.py`
   - Downloads each PDF to a throwaway temp file via `gog drive download`, counts pages with pypdf, deletes the download immediately — no contents are persisted, only the integer page count in the `page_counts` table
-  - Incremental by MD5 checksum: unchanged files are never re-downloaded; failed attempts store NULL md5 and retry automatically; encrypted/unparseable PDFs get a `status` row (`--retry-errors` re-attempts them)
+  - Incremental by MD5 checksum: unchanged files are never re-downloaded; transient download failures store NULL md5 and retry automatically; unparseable/encrypted PDFs get a `status` row and only re-attempt with `--retry-errors`
   - pypdf dependency declared via PEP 723 inline metadata (uv auto-installs)
   - Unit tests in `test_count_pages.py` (run with `just pdf-scans-test`)
   - Graphs pages over time via `pdf-pages-analysis/analyze-pdf-pages.R` (`just analyze-pdf-pages`, requires R)

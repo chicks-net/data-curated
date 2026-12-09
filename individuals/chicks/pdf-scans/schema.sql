@@ -27,9 +27,9 @@ CREATE TABLE files (
 CREATE TABLE page_counts (
     file_id TEXT PRIMARY KEY,                -- Drive file ID (files.id)
     page_count INTEGER,                      -- pages in the PDF (nullable)
-    status TEXT,                             -- ok | encrypted | error
+    status TEXT,                             -- ok | encrypted | unparseable | error
     error TEXT,                              -- one-line failure detail
-    md5_checksum TEXT,                       -- Drive checksum that was counted
+    md5_checksum TEXT,                       -- checksum counted; NULL = transient failure
     counted_at TEXT                          -- ISO 8601 timestamp of this count
 );
 
