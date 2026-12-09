@@ -16,7 +16,33 @@ fetch-pdf-metadata *args:
     # shellcheck disable=SC1083
     uv run fetch-pdfs.py {{ args }}
 
-# Run fetch-pdfs.py unit tests
+# Count pages in scanned PDFs (downloads each file to a temp file via gog)
+# Examples: just count-pdf-pages
+#           just count-pdf-pages --limit 3
+#           just count-pdf-pages --dry-run
+[working-directory("individuals/chicks/pdf-scans")]
+[group('pdf-scans')]
+count-pdf-pages *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _require_command gog "Install with: brew install gogcli"
+    just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "{{GREEN}}Counting PDF pages...{{NORMAL}}"
+    # With no args, count-pages.py reads pdfs.db
+    # shellcheck disable=SC1083
+    uv run count-pages.py {{ args }}
+
+# Graph pages scanned over time (requires R)
+[working-directory("individuals/chicks/pdf-scans/pdf-pages-analysis")]
+[group('pdf-scans')]
+analyze-pdf-pages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _require_command Rscript "Install R:\n  https://cloud.r-project.org/"
+    echo "{{GREEN}}Analyzing pages scanned over time...{{NORMAL}}"
+    Rscript analyze-pdf-pages.R
+
+# Run pdf-scans unit tests
 [working-directory("individuals/chicks/pdf-scans")]
 [group('pdf-scans')]
 pdf-scans-test:
@@ -24,7 +50,7 @@ pdf-scans-test:
     set -euo pipefail
     just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
     echo "{{GREEN}}Running pdf-scans unit tests...{{NORMAL}}"
-    uv run python -m unittest test_fetch_pdfs
+    uv run --with pypdf python -m unittest test_fetch_pdfs test_count_pages
 
 # View PDF metadata database in Datasette
 [group('pdf-scans')]
@@ -58,6 +84,11 @@ pdf-scans-status:
         TRASHED=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM files WHERE trashed=1;")
         ACTIVE=$((TOTAL - TRASHED))
         echo "{{BLUE}}Total files:{{NORMAL}} $TOTAL  (active: $ACTIVE, trashed: $TRASHED)"
+        PAGES=$(sqlite3 "$DB_FILE" "SELECT COALESCE(SUM(p.page_count), 0) FROM page_counts p JOIN files f ON f.id = p.file_id WHERE f.trashed = 0 AND p.page_count IS NOT NULL;" 2>/dev/null || echo "")
+        COUNTED=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM page_counts p JOIN files f ON f.id = p.file_id WHERE f.trashed = 0 AND p.page_count IS NOT NULL;" 2>/dev/null || echo "")
+        if [ -n "$COUNTED" ] && [ "$COUNTED" != "0" ]; then
+            echo "{{BLUE}}Pages counted:{{NORMAL}} $PAGES across $COUNTED of $ACTIVE file(s) (run 'just count-pdf-pages' to fill the rest)"
+        fi
         echo ""
         echo "{{BLUE}}Files by year (created, excluding trashed):{{NORMAL}}"
         sqlite3 -column "$DB_FILE" "SELECT substr(created_time,1,4) as year, COUNT(*) as count FROM files WHERE trashed=0 GROUP BY year ORDER BY year DESC;"
