@@ -506,8 +506,7 @@ p3 <- p3 +
     y = "Contributions per Month",
     caption = paste0("Total contributions: ", format(total_contributions, big.mark = ","), " | Database last updated: ", last_updated_formatted)
   ) +
-  scale_y_continuous(breaks = monthly_y_breaks,
-                     minor_breaks = seq(0, 1e6, 100)) +
+  scale_y_continuous(breaks = monthly_y_breaks, minor_breaks = seq(0, 1e6, 100)) +
   theme_minimal() +
   theme(
     plot.title = element_text(size = 16, face = "bold"),
