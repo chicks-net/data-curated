@@ -47,10 +47,10 @@ fetching.
 8. Detects and skips duplicate commits across runs
 
 **Private repos:** CI's `GITHUB_TOKEN` only sees public repos, but a local
-`gh` login usually sees private ones too, so a local run will pull
-private-repo commit messages into `commits.db`. This repo is public, so let
-the nightly workflow own `commits.db` rather than committing a locally
-fetched copy.
+`gh` login usually sees private ones too. Because `commits.db` is published
+in this public repo, the fetcher skips any commit whose repository the
+Search API marks as private, and reports the count as `skipped_private` in
+the run summary.
 
 **Note:** For commits before 2020, use `historical-commits.go` which uses a
 hybrid GraphQL+REST approach to fetch pre-Search-API commits.

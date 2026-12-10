@@ -46,6 +46,10 @@ const (
 // paceSearchCalls can keep calls SearchCallSpacing apart
 var lastSearchCall time.Time
 
+// skippedPrivate counts commits dropped because they live in private
+// repos (see the private-repo check in fetchCommitsForPeriod)
+var skippedPrivate int
+
 // TimePeriod represents a time range for fetching commits
 type TimePeriod struct {
 	Start time.Time
@@ -93,6 +97,7 @@ type CommitResult struct {
 	Repository struct {
 		Name     string `json:"name"`
 		FullName string `json:"full_name"`
+		Private  bool   `json:"private"`
 	} `json:"repository"`
 }
 
@@ -282,6 +287,14 @@ func fetchCommitsForPeriod(db *sql.DB, username string, period TimePeriod, depth
 
 		// Save commits to database
 		for _, commit := range commits {
+			// commits.db is published in a public repo; a local gh login
+			// can see private repos that CI's GITHUB_TOKEN can't, so never
+			// store their commit messages
+			if commit.Repository.Private {
+				skippedPrivate++
+				continue
+			}
+
 			exists, err := commitExists(db, commit.SHA)
 			if err != nil {
 				log.Error().Err(err).Str("sha", commit.SHA).Msg("Error checking if commit exists")
@@ -433,7 +446,10 @@ func isSuspiciousEmpty(db *sql.DB, period TimePeriod) bool {
 }
 
 // latestCommitDate returns the newest author_date in the database. ok is
-// false when the database holds no commits.
+// false when the database holds no commits. author_date is stored as
+// RFC3339 with the commit's own UTC offset, so MAX() compares strings and
+// can be off by up to a day across timezones; IncrementalLookback dwarfs
+// that, so it's close enough here.
 func latestCommitDate(db *sql.DB) (time.Time, bool, error) {
 	var latest sql.NullString
 	if err := db.QueryRow("SELECT MAX(author_date) FROM commits").Scan(&latest); err != nil {
@@ -514,6 +530,7 @@ func main() {
 	now := time.Now().UTC()
 	currentYear := now.Year()
 	var periods []TimePeriod
+	incrementalMode := false
 	if !*full {
 		latest, ok, err := latestCommitDate(db)
 		if err != nil {
@@ -522,6 +539,7 @@ func main() {
 		if ok {
 			if incremental, ok := generateIncrementalPeriods(latest, now); ok {
 				periods = incremental
+				incrementalMode = true
 				log.Info().
 					Str("latest_commit", latest.Format(DateFormatShort)).
 					Int("lookback_days", int(IncrementalLookback.Hours()/24)).
@@ -548,14 +566,18 @@ func main() {
 	newCommits := 0
 
 	type problemPeriod struct {
-		label         string
-		result        PeriodResult
-		isCurrentYear bool
+		label  string
+		result PeriodResult
+		recent bool // a gap here fails the run
 	}
 
 	var problemPeriods []problemPeriod
 
 	for _, period := range periods {
+		// Every incremental period is recent by construction, including
+		// a December period fetched in early January, so a gap in any of
+		// them must fail the run; full sweeps only insist on this year
+		recent := incrementalMode || period.IsCurrentYear()
 		result := fetchCommitsForPeriod(db, username, period, 0)
 		totalFetched += result.Fetched
 		newCommits += result.New
@@ -567,13 +589,13 @@ func main() {
 				Int("partial_fetched", result.Fetched).
 				Int("partial_new", result.New).
 				Msg("Error fetching period")
-			problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, isCurrentYear: period.IsCurrentYear()})
+			problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, recent: recent})
 		} else {
 			if result.SuspiciousEmpty {
 				log.Warn().
 					Str("period", period.Label).
 					Msg("Period returned zero commits despite evidence commits should exist")
-				problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, isCurrentYear: period.IsCurrentYear()})
+				problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, recent: recent})
 			}
 
 			log.Info().
@@ -596,13 +618,13 @@ func main() {
 			if p.result.Err != nil {
 				log.Warn().
 					Str("period", p.label).
-					Bool("current_year", p.isCurrentYear).
+					Bool("recent", p.recent).
 					Err(p.result.Err).
 					Msg("Failed period")
 			} else {
 				log.Warn().
 					Str("period", p.label).
-					Bool("current_year", p.isCurrentYear).
+					Bool("recent", p.recent).
 					Msg("Suspiciously empty period")
 			}
 		}
@@ -612,17 +634,18 @@ func main() {
 		Int("total_fetched", totalFetched).
 		Int("new_commits", newCommits).
 		Int("problem_periods", len(problemPeriods)).
+		Int("skipped_private", skippedPrivate).
 		Str("database", DatabaseFile).
 		Msg("Commit history fetch completed")
 
-	// A gap in the current year means recent commits went missing
+	// A gap in a recent period means recent commits went missing
 	// from the database; fail the run so the update pipeline notices
 	// instead of committing a silently stale commits.db
 	for _, p := range problemPeriods {
-		if p.isCurrentYear {
+		if p.recent {
 			log.Error().
 				Str("period", p.label).
-				Msg("Current-year period incomplete - failing so the gap is retried instead of silently accepted")
+				Msg("Recent period incomplete - failing so the gap is retried instead of silently accepted")
 			os.Exit(1)
 		}
 	}
