@@ -568,15 +568,16 @@ func main() {
 	type problemPeriod struct {
 		label  string
 		result PeriodResult
-		recent bool // a gap here fails the run
+		fatal  bool // this problem fails the run
 	}
 
 	var problemPeriods []problemPeriod
 
 	for _, period := range periods {
 		// Every incremental period is recent by construction, including
-		// a December period fetched in early January, so a gap in any of
-		// them must fail the run; full sweeps only insist on this year
+		// a December period fetched in early January, so a failed fetch
+		// in any of them must fail the run; full sweeps only insist on
+		// this year
 		recent := incrementalMode || period.IsCurrentYear()
 		result := fetchCommitsForPeriod(db, username, period, 0)
 		totalFetched += result.Fetched
@@ -589,13 +590,25 @@ func main() {
 				Int("partial_fetched", result.Fetched).
 				Int("partial_new", result.New).
 				Msg("Error fetching period")
-			problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, recent: recent})
+			problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, fatal: recent})
 		} else {
 			if result.SuspiciousEmpty {
 				log.Warn().
 					Str("period", period.Label).
 					Msg("Period returned zero commits despite evidence commits should exist")
-				problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, recent: recent})
+				// An empty recent month is normal on the 1st of the month
+				// or after a break from committing, so in incremental mode
+				// only fail when the database already holds commits for
+				// that range (the evidence branch of isSuspiciousEmpty)
+				fatal := period.IsCurrentYear()
+				if incrementalMode {
+					has, err := commitsExistInRange(db, period.Start, period.End)
+					if err != nil {
+						log.Error().Err(err).Str("period", period.Label).Msg("Error checking for existing commits in period")
+					}
+					fatal = has
+				}
+				problemPeriods = append(problemPeriods, problemPeriod{label: period.Label, result: result, fatal: fatal})
 			}
 
 			log.Info().
@@ -618,13 +631,13 @@ func main() {
 			if p.result.Err != nil {
 				log.Warn().
 					Str("period", p.label).
-					Bool("recent", p.recent).
+					Bool("fatal", p.fatal).
 					Err(p.result.Err).
 					Msg("Failed period")
 			} else {
 				log.Warn().
 					Str("period", p.label).
-					Bool("recent", p.recent).
+					Bool("fatal", p.fatal).
 					Msg("Suspiciously empty period")
 			}
 		}
@@ -642,7 +655,7 @@ func main() {
 	// from the database; fail the run so the update pipeline notices
 	// instead of committing a silently stale commits.db
 	for _, p := range problemPeriods {
-		if p.recent {
+		if p.fatal {
 			log.Error().
 				Str("period", p.label).
 				Msg("Recent period incomplete - failing so the gap is retried instead of silently accepted")

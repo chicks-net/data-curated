@@ -25,7 +25,11 @@ fetching.
   30-requests-per-minute limit and GitHub's secondary rate limit
 - **Retry with backoff** - rides out rate limits and transient Search API errors (15s/30s/60s)
 - **Suspicious-empty detection** - flags periods that return zero commits despite evidence commits should exist (existing DB records or a recent period end), so Search API index lag is caught rather than silently treated as "no data"
-- **Failure surfacing** - failed and suspicious periods are listed in the run summary; a current-year gap fails the run so the pipeline retries instead of committing a stale `commits.db`
+- **Failure surfacing** - failed and suspicious periods are listed in the run summary. A
+  failed fetch in a recent period (any incremental month, or the current year on `--full`)
+  fails the run so the pipeline retries instead of committing a stale `commits.db`. An
+  empty incremental month only fails the run if the database already holds commits for it,
+  since a quiet month (the 1st of the month, or a break from coding) is normal
 - Stores commits in a SQLite database
 - Extracts and indexes emojis from commit messages
 - Avoids API rate limits by using authenticated `gh` CLI

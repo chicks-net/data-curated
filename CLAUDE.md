@@ -243,7 +243,7 @@ The repository contains several Go programs:
   - Creates timestamped PNG files visualizing post frequency over time
 - `individuals/chicks/github/commit-history.go` - Fetches GitHub commit history via Search API
   - Run with: `just fetch-commits`
-  - Incremental by default (30-day lookback, 2-3 Search API calls); `just fetch-commits-full` re-sweeps 2020-present
+  - Incremental by default (30-day lookback, usually 2-3 Search API calls); `just fetch-commits-full` re-sweeps 2020-present
   - Stores commits in `commits.db`
   - See individuals/chicks/github/README.md for full documentation
 - `individuals/chicks/github/github-contributions.go` - Fetches complete GitHub contribution history via GraphQL API
