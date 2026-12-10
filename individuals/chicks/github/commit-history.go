@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,7 +32,19 @@ const (
 	MaxAPIRetries   = 3                   // Retry attempts after the initial request
 	RetryBaseDelay  = 15 * time.Second    // Base delay doubles each retry: 15s, 30s, 60s
 	RecentPeriodAge = 30 * 24 * time.Hour // Periods ending within this window are expected to have commits for an active author
+
+	// Incremental mode re-checks this far behind the newest commit in the
+	// database, to catch Search-index lag and commits pushed days later
+	IncrementalLookback = 30 * 24 * time.Hour
+
+	// Spacing between Search API calls; the Search API allows 30 requests
+	// per minute, and bursting faster trips GitHub's secondary rate limit
+	SearchCallSpacing = 3 * time.Second
 )
+
+// lastSearchCall records when the previous Search API call started, so
+// paceSearchCalls can keep calls SearchCallSpacing apart
+var lastSearchCall time.Time
 
 // TimePeriod represents a time range for fetching commits
 type TimePeriod struct {
@@ -163,6 +176,59 @@ func subdivideQuarterIntoMonths(period TimePeriod) []TimePeriod {
 	return months
 }
 
+// generateIncrementalPeriods returns one monthly period per calendar month
+// from (latest - IncrementalLookback) through now. ok is false when the
+// window reaches back before SearchAPIStartYear, in which case the caller
+// should do a full sweep instead. Month labels (YYYY-MM) mean the
+// subdivision logic in fetchCommitsForPeriod never tries to split them.
+func generateIncrementalPeriods(latest, now time.Time) ([]TimePeriod, bool) {
+	start := latest.UTC().Add(-IncrementalLookback)
+	if start.Year() < SearchAPIStartYear {
+		return nil, false
+	}
+	start = time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	end := now.UTC()
+	if !start.Before(end) {
+		return nil, false
+	}
+
+	months := subdivideQuarterIntoMonths(TimePeriod{Start: start, End: end})
+	// subdivideQuarterIntoMonths snaps the first month to its 1st day;
+	// clamp it back to the window start so we don't over-fetch
+	if len(months) > 0 && months[0].Start.Before(start) {
+		months[0].Start = start
+	}
+	// Newest first, matching the full sweep's ordering
+	for i, j := 0, len(months)-1; i < j; i, j = i+1, j-1 {
+		months[i], months[j] = months[j], months[i]
+	}
+	return months, true
+}
+
+// subdividePeriod splits a year into quarters or a quarter into months.
+// It returns nil for a month, which cannot be split further.
+func subdividePeriod(period TimePeriod) []TimePeriod {
+	switch {
+	case strings.Contains(period.Label, "-Q"):
+		return subdivideQuarterIntoMonths(period)
+	case !strings.Contains(period.Label, "-"):
+		return subdivideYearIntoQuarters(period.Start.Year())
+	default:
+		return nil
+	}
+}
+
+// paceSearchCalls sleeps just long enough to keep Search API calls
+// SearchCallSpacing apart
+func paceSearchCalls() {
+	if !lastSearchCall.IsZero() {
+		if wait := SearchCallSpacing - time.Since(lastSearchCall); wait > 0 {
+			time.Sleep(wait)
+		}
+	}
+	lastSearchCall = time.Now()
+}
+
 // fetchCommitsForPeriod fetches all commits for a time period, subdividing if necessary
 func fetchCommitsForPeriod(db *sql.DB, username string, period TimePeriod, depth int) PeriodResult {
 	indent := strings.Repeat("  ", depth)
@@ -186,6 +252,20 @@ func fetchCommitsForPeriod(db *sql.DB, username string, period TimePeriod, depth
 				Msg(indent + "Error fetching commits after retries")
 			result.Err = fmt.Errorf("error fetching commits: %w", err)
 			return result
+		}
+
+		// A year or quarter at the 1000-result cap will need splitting
+		// anyway; do it now instead of paging through 10 pages first and
+		// then fetching the same commits again by sub-period
+		if page == InitialPage && totalCount >= GitHubAPILimit {
+			if subPeriods := subdividePeriod(period); subPeriods != nil {
+				log.Info().
+					Str("period", period.Label).
+					Int("total_available", totalCount).
+					Int("sub_periods", len(subPeriods)).
+					Msg(indent + "Period at search API limit, subdividing before paging")
+				return fetchSubPeriods(db, username, subPeriods, depth)
+			}
 		}
 
 		if len(commits) == 0 {
@@ -261,60 +341,45 @@ func fetchCommitsForPeriod(db *sql.DB, username string, period TimePeriod, depth
 			break
 		}
 
-		// Check if we're hitting the GitHub search API limit
+		// Years and quarters at the cap were split on the first page, so
+		// only a month can get here; it can't be split further
 		if totalCount >= GitHubAPILimit && result.Fetched >= GitHubAPILimit {
 			log.Warn().
 				Str("period", period.Label).
 				Int("limit", GitHubAPILimit).
-				Msg(indent + "Hit GitHub search API limit, need to subdivide")
-
-			// Subdivide based on current period type
-			var subPeriods []TimePeriod
-			if strings.Contains(period.Label, "-Q") {
-				// Quarter period - subdivide into months
-				log.Info().Str("period", period.Label).Msg(indent + "Subdividing quarter into months")
-				subPeriods = subdivideQuarterIntoMonths(period)
-			} else if !strings.Contains(period.Label, "-") {
-				// Year period (no dash in label) - subdivide into quarters
-				year := period.Start.Year()
-				log.Info().Str("period", period.Label).Msg(indent + "Subdividing year into quarters")
-				subPeriods = subdivideYearIntoQuarters(year)
-			} else {
-				// Month period - can't subdivide further
-				log.Warn().
-					Str("period", period.Label).
-					Msg(indent + "Cannot subdivide month further, fetching what we can")
-				break
-			}
-
-			// Recursively fetch each sub-period and merge results so
-			// failures and suspicious empties propagate to the top level
-			for _, subPeriod := range subPeriods {
-				subResult := fetchCommitsForPeriod(db, username, subPeriod, depth+1)
-				result.Fetched += subResult.Fetched
-				result.New += subResult.New
-				if subResult.Err != nil {
-					log.Error().
-						Err(subResult.Err).
-						Str("sub_period", subPeriod.Label).
-						Int("partial_fetched", subResult.Fetched).
-						Int("partial_new", subResult.New).
-						Msg("Error fetching sub-period")
-					if result.Err == nil {
-						result.Err = fmt.Errorf("sub-period %s: %w", subPeriod.Label, subResult.Err)
-					}
-				}
-				if subResult.SuspiciousEmpty {
-					result.SuspiciousEmpty = true
-				}
-			}
-
-			return result
+				Msg(indent + "Hit GitHub search API limit on a month, cannot subdivide further; keeping what we got")
+			break
 		}
 
 		page++
 	}
 
+	return result
+}
+
+// fetchSubPeriods fetches each sub-period recursively and merges the
+// results so failures and suspicious empties propagate to the top level
+func fetchSubPeriods(db *sql.DB, username string, subPeriods []TimePeriod, depth int) PeriodResult {
+	result := PeriodResult{}
+	for _, subPeriod := range subPeriods {
+		subResult := fetchCommitsForPeriod(db, username, subPeriod, depth+1)
+		result.Fetched += subResult.Fetched
+		result.New += subResult.New
+		if subResult.Err != nil {
+			log.Error().
+				Err(subResult.Err).
+				Str("sub_period", subPeriod.Label).
+				Int("partial_fetched", subResult.Fetched).
+				Int("partial_new", subResult.New).
+				Msg("Error fetching sub-period")
+			if result.Err == nil {
+				result.Err = fmt.Errorf("sub-period %s: %w", subPeriod.Label, subResult.Err)
+			}
+		}
+		if subResult.SuspiciousEmpty {
+			result.SuspiciousEmpty = true
+		}
+	}
 	return result
 }
 
@@ -336,6 +401,7 @@ func fetchCommitsWithRetry(username string, page, perPage int, period *TimePerio
 			time.Sleep(delay)
 		}
 
+		paceSearchCalls()
 		commits, totalCount, err := fetchCommits(username, page, perPage, period)
 		if err == nil {
 			return commits, totalCount, nil
@@ -366,6 +432,23 @@ func isSuspiciousEmpty(db *sql.DB, period TimePeriod) bool {
 	return now.Sub(period.End) < RecentPeriodAge
 }
 
+// latestCommitDate returns the newest author_date in the database. ok is
+// false when the database holds no commits.
+func latestCommitDate(db *sql.DB) (time.Time, bool, error) {
+	var latest sql.NullString
+	if err := db.QueryRow("SELECT MAX(author_date) FROM commits").Scan(&latest); err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to query latest commit date: %w", err)
+	}
+	if !latest.Valid || latest.String == "" {
+		return time.Time{}, false, nil
+	}
+	t, err := time.Parse(time.RFC3339, latest.String)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to parse latest commit date %q: %w", latest.String, err)
+	}
+	return t, true, nil
+}
+
 // commitsExistInRange reports whether the database holds any commit
 // with an author_date inside the given range
 func commitsExistInRange(db *sql.DB, start, end time.Time) (bool, error) {
@@ -381,6 +464,9 @@ func commitsExistInRange(db *sql.DB, start, end time.Time) (bool, error) {
 }
 
 func main() {
+	full := flag.Bool("full", false, "re-sweep every year since 2020 instead of only the recent window")
+	flag.Parse()
+
 	// Configure logging
 	zerolog.TimestampFunc = func() time.Time {
 		return time.Now().UTC()
@@ -422,18 +508,44 @@ func main() {
 	}
 	log.Info().Str("username", username).Msg("Retrieved GitHub username")
 
-	// Fetch commits using date-based partitioning
-	currentYear := time.Now().UTC().Year()
-	periods := generateYearlyPeriods(SearchAPIStartYear, currentYear)
+	// Pick the periods to fetch: by default only a window behind the
+	// newest commit already stored; --full (or an empty DB) re-sweeps
+	// every year since SearchAPIStartYear
+	now := time.Now().UTC()
+	currentYear := now.Year()
+	var periods []TimePeriod
+	if !*full {
+		latest, ok, err := latestCommitDate(db)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to read latest commit date")
+		}
+		if ok {
+			if incremental, ok := generateIncrementalPeriods(latest, now); ok {
+				periods = incremental
+				log.Info().
+					Str("latest_commit", latest.Format(DateFormatShort)).
+					Int("lookback_days", int(IncrementalLookback.Hours()/24)).
+					Str("window_start", periods[len(periods)-1].Start.Format(DateFormatShort)).
+					Int("periods", len(periods)).
+					Msg("Starting incremental fetch (use --full to re-sweep all years)")
+			}
+		}
+		if periods == nil {
+			log.Info().Msg("No usable incremental window (empty database or window predates search index); doing a full sweep")
+		}
+	}
+
+	if periods == nil {
+		periods = generateYearlyPeriods(SearchAPIStartYear, currentYear)
+		log.Info().
+			Int("start_year", SearchAPIStartYear).
+			Int("end_year", currentYear).
+			Int("periods", len(periods)).
+			Msg("Starting full date-partitioned fetch (use historical-commits.go for pre-2020)")
+	}
 
 	totalFetched := 0
 	newCommits := 0
-
-	log.Info().
-		Int("start_year", SearchAPIStartYear).
-		Int("end_year", currentYear).
-		Int("periods", len(periods)).
-		Msg("Starting date-partitioned fetch (use historical-commits.go for pre-2020)")
 
 	type problemPeriod struct {
 		label         string

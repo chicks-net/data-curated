@@ -15,9 +15,14 @@ fetching.
 **Features:**
 
 - Fetches commit history using the GitHub Search API via `gh` command
-- **Date-based partitioning** - fetches commits by year (2020-present)
+- **Incremental by default** - only re-checks the 30 days behind the newest
+  commit already in `commits.db`, usually 2-3 Search API calls; `--full`
+  (`just fetch-commits-full`) re-sweeps every year since 2020
+- **Date-based partitioning** - full sweeps fetch commits by year (2020-present)
 - **Automatic subdivision** - splits busy periods into quarters or months when needed
 - **No 1000 commit limit** - can fetch complete commit history across all years
+- **Paced requests** - keeps Search API calls 3s apart to stay under the
+  30-requests-per-minute limit and GitHub's secondary rate limit
 - **Retry with backoff** - rides out rate limits and transient Search API errors (15s/30s/60s)
 - **Suspicious-empty detection** - flags periods that return zero commits despite evidence commits should exist (existing DB records or a recent period end), so Search API index lag is caught rather than silently treated as "no data"
 - **Failure surfacing** - failed and suspicious periods are listed in the run summary; a current-year gap fails the run so the pipeline retries instead of committing a stale `commits.db`
@@ -32,12 +37,20 @@ fetching.
 
 **How it works:**
 
-1. Divides history into yearly periods (2020-present; Search API limit)
-2. Fetches each year's commits sequentially (most recent first)
-3. If a year has ≥1000 commits, automatically subdivides into quarters
-4. If a quarter has ≥1000 commits, further subdivides into months
-5. Detects and skips duplicate commits across runs
-6. Can be run multiple times to incrementally fetch more history
+1. By default, starts 30 days before the newest `author_date` in `commits.db`
+2. Fetches one period per calendar month from there through today
+3. The 30-day lookback catches Search-index lag and late-pushed commits
+4. An empty database falls back to a full sweep
+5. `--full` fetches yearly periods (2020-present), most recent first
+6. A year with ≥1000 commits on its first page is split into quarters at once
+7. A quarter with ≥1000 commits is further split into months
+8. Detects and skips duplicate commits across runs
+
+**Private repos:** CI's `GITHUB_TOKEN` only sees public repos, but a local
+`gh` login usually sees private ones too, so a local run will pull
+private-repo commit messages into `commits.db`. This repo is public, so let
+the nightly workflow own `commits.db` rather than committing a locally
+fetched copy.
 
 **Note:** For commits before 2020, use `historical-commits.go` which uses a
 hybrid GraphQL+REST approach to fetch pre-Search-API commits.
