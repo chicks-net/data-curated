@@ -71,7 +71,8 @@ imports modules from `.just/` directory:
 
 ### GitHub commands
 
-- `just fetch-commits` - Fetch GitHub commit history (up to 1000 most recent)
+- `just fetch-commits` - Fetch recent GitHub commit history (incremental: 30 days behind the newest stored commit)
+- `just fetch-commits-full` - Re-sweep all GitHub commit history since 2020 (slow; many Search API calls)
 - `just fetch-historical-commits` - Fetch commit history from 2008-2019 (hybrid GraphQL+REST approach)
 - `just fetch-contributions` - Fetch complete contribution history (2011-present)
 - `just fetch-comments` - Fetch comments on external projects (issues, commits, discussions, gists)
@@ -242,7 +243,8 @@ The repository contains several Go programs:
   - Creates timestamped PNG files visualizing post frequency over time
 - `individuals/chicks/github/commit-history.go` - Fetches GitHub commit history via Search API
   - Run with: `just fetch-commits`
-  - Stores up to 1000 most recent commits in `commits.db`
+  - Incremental by default (30-day lookback, usually 2-3 Search API calls); `just fetch-commits-full` re-sweeps 2020-present
+  - Stores commits in `commits.db`
   - See individuals/chicks/github/README.md for full documentation
 - `individuals/chicks/github/github-contributions.go` - Fetches complete GitHub contribution history via GraphQL API
   - Run with: `just fetch-contributions`

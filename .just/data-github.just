@@ -1,13 +1,22 @@
 # github data recipes
 
-# Fetch GitHub commit history for chicks-net
+# Fetch recent GitHub commit history for chicks-net (30 days behind the newest stored commit)
 [working-directory("individuals/chicks/github")]
 [group('github')]
 fetch-commits:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Fetching GitHub commit history..."
+    echo "Fetching GitHub commit history (incremental)..."
     go run commit-history.go
+
+# Re-sweep all GitHub commit history since 2020 (slow; many Search API calls)
+[working-directory("individuals/chicks/github")]
+[group('github')]
+fetch-commits-full:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Fetching GitHub commit history (full sweep since 2020)..."
+    go run commit-history.go --full
 
 # Fetch historical GitHub commits (2008-2019) via REST API
 [working-directory("individuals/chicks/github")]
