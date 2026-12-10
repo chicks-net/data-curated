@@ -47,7 +47,8 @@ const (
 var lastSearchCall time.Time
 
 // skippedPrivate counts commits dropped because they live in private
-// repos (see the private-repo check in fetchCommitsForPeriod)
+// repos (see the private-repo check in fetchCommitsForPeriod). They are
+// still included in total_fetched, which counts search results, not rows.
 var skippedPrivate int
 
 // TimePeriod represents a time range for fetching commits
@@ -334,6 +335,9 @@ func fetchCommitsForPeriod(db *sql.DB, username string, period TimePeriod, depth
 			}
 		}
 
+		// Fetched counts every search result, including skipped private
+		// commits, because pagination compares it against totalCount;
+		// New counts only rows actually stored
 		result.Fetched += len(commits)
 		log.Debug().
 			Str("period", period.Label).
@@ -604,7 +608,9 @@ func main() {
 				if incrementalMode {
 					has, err := commitsExistInRange(db, period.Start, period.End)
 					if err != nil {
+						// Fail closed: without the check we can't rule out a gap
 						log.Error().Err(err).Str("period", period.Label).Msg("Error checking for existing commits in period")
+						has = true
 					}
 					fatal = has
 				}
