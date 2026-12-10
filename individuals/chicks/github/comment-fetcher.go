@@ -25,6 +25,23 @@ var ownOrgs = []string{"chicks-net", "fini-net"}
 // read the user's gist comments (e.g. the repo-scoped GITHUB_TOKEN in CI).
 var errGistAccessDenied = errors.New("token cannot read gist comments")
 
+// gistSkipWarning is logged once when errGistAccessDenied stops the gist fetch.
+const gistSkipWarning = "Skipping gist comments: token lacks gist access " +
+	"(CI's GITHUB_TOKEN can't read them; use a PAT to collect them)"
+
+// integrationDeniedMsg is the text GitHub returns, and `gh api` passes
+// through on stderr, when a GitHub App/Actions token (an "integration")
+// asks for something outside its scope. gh doesn't expose the GraphQL
+// errors[].type (FORBIDDEN) on failure, so matching this text is the best
+// signal available. If GitHub ever rewords it, the gist fetch falls back
+// to the regular ERR log, which is noisy but harmless.
+const integrationDeniedMsg = "Resource not accessible by integration"
+
+// isAccessDenied reports whether err is GitHub refusing the token's scope.
+func isAccessDenied(err error) bool {
+	return err != nil && strings.Contains(err.Error(), integrationDeniedMsg)
+}
+
 // CommentRecord represents a comment from GitHub
 type CommentRecord struct {
 	CommentID       string
@@ -82,8 +99,7 @@ func main() {
 		log.Info().Str("type", t.name).Msg("Fetching comments")
 		if err := t.fetcher(db, username); err != nil {
 			if errors.Is(err, errGistAccessDenied) {
-				log.Warn().Str("type", t.name).
-					Msg("Skipping gist comments: token lacks gist access (CI's GITHUB_TOKEN can't read them; use a PAT to collect them)")
+				log.Warn().Str("type", t.name).Msg(gistSkipWarning)
 				continue
 			}
 			log.Error().Err(err).Str("type", t.name).Msg("Failed to fetch comments")
@@ -731,7 +747,11 @@ func fetchGistComments(db *sql.DB, username string) error {
 
 		result, err := executeGraphQL(query, variables)
 		if err != nil {
-			if strings.Contains(err.Error(), "Resource not accessible by integration") {
+			// Only a first-page denial means the token never had gist
+			// access. A denial after earlier pages saved rows is
+			// unexpected, so report it as a real error rather than
+			// claiming the whole type was skipped.
+			if page == 1 && isAccessDenied(err) {
 				return fmt.Errorf("%w: %v", errGistAccessDenied, err)
 			}
 			return fmt.Errorf("GraphQL query failed: %w", err)
