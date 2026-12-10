@@ -117,6 +117,10 @@ gist comments with full context.
 - **Discussion comments** - Participation in GitHub Discussions
 - **Gist comments** - Comments on public gists
 
+Gist comments need a token that can read your gists. In CI, the repo-scoped
+`GITHUB_TOKEN` can't, so the fetcher logs a warning and skips the gist type
+instead of failing. Existing gist rows in `comments.db` are left alone.
+
 ### Review Coverage Tracker (`review-coverage.go`)
 
 Analyzes code review bot coverage across all public repositories in the chicks-net user account

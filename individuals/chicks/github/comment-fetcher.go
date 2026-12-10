@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,10 @@ const (
 )
 
 var ownOrgs = []string{"chicks-net", "fini-net"}
+
+// errGistAccessDenied marks a gist fetch rejected because the token can't
+// read the user's gist comments (e.g. the repo-scoped GITHUB_TOKEN in CI).
+var errGistAccessDenied = errors.New("token cannot read gist comments")
 
 // CommentRecord represents a comment from GitHub
 type CommentRecord struct {
@@ -76,6 +81,11 @@ func main() {
 	for _, t := range types {
 		log.Info().Str("type", t.name).Msg("Fetching comments")
 		if err := t.fetcher(db, username); err != nil {
+			if errors.Is(err, errGistAccessDenied) {
+				log.Warn().Str("type", t.name).
+					Msg("Skipping gist comments: token lacks gist access (CI's GITHUB_TOKEN can't read them; use a PAT to collect them)")
+				continue
+			}
 			log.Error().Err(err).Str("type", t.name).Msg("Failed to fetch comments")
 			continue
 		}
@@ -721,6 +731,9 @@ func fetchGistComments(db *sql.DB, username string) error {
 
 		result, err := executeGraphQL(query, variables)
 		if err != nil {
+			if strings.Contains(err.Error(), "Resource not accessible by integration") {
+				return fmt.Errorf("%w: %v", errGistAccessDenied, err)
+			}
 			return fmt.Errorf("GraphQL query failed: %w", err)
 		}
 
