@@ -1,7 +1,6 @@
 {
   "Exclude": [
     "\\.just/repo-toml\\.sh$",
-    "\\.just/lib/generate_checksums\\.sh$",
     "^LICENSE$",
     "^\\.opencode/",
     "^\\.cache/",
