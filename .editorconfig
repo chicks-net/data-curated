@@ -44,7 +44,3 @@ indent_size = 4
 [.claude/*.json]
 indent_style = space
 indent_size = 2
-
-[.just/CHECKSUMS.json]
-indent_style = space
-indent_size = 2
