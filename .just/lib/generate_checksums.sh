@@ -26,6 +26,8 @@ CLEANED_FILES=(
 	"docs/template-repo-banner.png"
 	".just/testing.just"
 	".just/clean-template.just"
+	".just/CHECKSUMS.json"
+	".just/RELEASE_NOTES.md"
 	".just/lib/pr_body_test.sh"
 	".just/lib/template_sync_test.sh"
 	".just/lib/cue_sync_test.sh"
@@ -34,12 +36,17 @@ CLEANED_FILES=(
 	".just/lib/wait_for_copilot_test.sh"
 	".just/lib/repo_toml_stub_test.sh"
 	".just/lib/compliance_test.sh"
+	".just/lib/shellcheck_stamp_test.sh"
+	".just/lib/generate_checksums.sh"
+	".just/lib/reclean_test.sh"
 	".just/test"
 	".github/workflows/pr-body-tests.yml"
 	".github/workflows/checksums-verify.yml"
 	".github/workflows/cue-sync-tests.yml"
 	".github/workflows/template-sync.yml"
 	".github/workflows/wait-for-copilot-tests.yml"
+	".github/workflows/codecov.yml"
+	"codecov.yml"
 )
 
 # Drift guard (#381): CLEANED_FILES must equal the set of quoted-literal
