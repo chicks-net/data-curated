@@ -205,9 +205,10 @@ Latest dissonant run per tier and category. `Pct of Max` = Finish Wave / Max Wav
 
 The playlog lives in a Google Sheet (the `PlayLog` tab), and
 `just update-the-tower` pulls it straight down with
-[`gog`](https://github.com/steipete/gogcli) — no more downloading a TSV
+[`gog`](https://github.com/openclaw/gogcli) — no more downloading a TSV
 by hand and fishing it out of `~/Downloads`. One-time setup is
-`brew install gogcli` plus `gog auth`.
+`brew install openclaw/tap/gogcli` plus `gog auth setup`; the gogcli
+repo's quickstart has the full walkthrough.
 
 The recipe runs `just fetch-the-tower` first (from `main`), then creates
 a branch, regenerates the analysis, and stages the changes, so a failed

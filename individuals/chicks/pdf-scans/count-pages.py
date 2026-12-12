@@ -19,7 +19,7 @@ The database is the cache:
 Run with: uv run count-pages.py (uv auto-installs pypdf via the inline
 script metadata), or `just count-pdf-pages`. Re-runs are incremental.
 
-Setup (one-time): brew install gogcli && gog auth
+Setup (one-time): brew install openclaw/tap/gogcli && gog auth setup
 """
 
 # /// script
@@ -250,8 +250,9 @@ def ensure_gog_available() -> None:
     if shutil.which("gog") is None:
         print(
             "Error: gog is not installed.\n"
-            "Install it with: brew install gogcli\n"
-            "Then authenticate once with: gog auth",
+            "Install it with: brew install openclaw/tap/gogcli\n"
+            "(other install options: https://github.com/openclaw/gogcli)\n"
+            "Then authenticate once with: gog auth setup",
             file=sys.stderr,
         )
         sys.exit(1)

@@ -138,7 +138,7 @@ imports modules from `.just/` directory:
 
 - `just analyze-the-tower` - Analyze The Tower playlog data (requires R)
 - `just fetch-the-tower [FORCE]` - Fetch the PlayLog sheet from Google Sheets with `gog` into the_tower_playlog.tsv (pads rows to 16 columns; refuses to overwrite on a failed fetch, changed header, over-wide rows, or shrinking line count — pass `force` to allow shrinking)
-- `just update-the-tower` - Fetch the playlog with `gog` (needs `brew install gogcli` and `gog auth`), regenerate analysis, stage the-tower changes (creates its own branch)
+- `just update-the-tower` - Fetch the playlog with `gog` (needs `brew install openclaw/tap/gogcli` and `gog auth setup`), regenerate analysis, stage the-tower changes (creates its own branch)
 - `just games-emojis [-v]` - Suggest 3 random emojis not yet used in commit titles touching individuals/chicks/games (`-v`/`--verbose` also lists used emojis with counts)
 
 ### GitHub contributor ranking commands
@@ -333,7 +333,7 @@ The repository contains Python programs for data fetching and processing:
   - Stores file metadata in `individuals/chicks/pdf-scans/pdfs.db` SQLite database
   - Collects: file size, created/modified time, trashed status, links, md5 checksum, etc. (no OCR, no downloads; `application/pdf` only)
   - File, folder, and last-modifying-user names are stored as SHA-256 hashes, never in cleartext — the repo is public; the free-text `description` field is not collected at all
-  - Drive access via gogcli's bundled OAuth: one-time `brew install gogcli` + `gog auth`, no Google Cloud project or OAuth client setup
+  - Drive access via gogcli: one-time `brew install openclaw/tap/gogcli` + `gog auth setup` (guided Google Cloud / OAuth client flow; installation instructions live in the gogcli repo)
   - Reads `config.toml` for default `folder_id` and `recurse` setting; recurses subfolders by default
   - Stdlib only; no third-party dependencies
   - Unit tests in `test_fetch_pdfs.py` (run with `just pdf-scans-test`)
