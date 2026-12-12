@@ -200,21 +200,30 @@ checksums_diff filepath:
 # the manifest says clean_template removes is actually gone, the
 # stale justfile import lines were stripped, .just/ is marked vendored
 # in .gitattributes, and .github/SUPPORT.md points at this repo - then
-# offer to fix whatever it found (one y/N prompt, all-or-nothing).
+# offer to fix what it found: one y/N for everything (default), or the
+# literal `each` argument for one y/N per finding.
 # Derived repos only; in template-repo every "debris" file exists on
 # purpose, so the audit is refused with an informational exit there.
 # Debris is legitimate and expected in some forks: one cleaned by an
 # older template version (pre-#465 forks still carry
 # generate_checksums.sh), or a .gitattributes replaced wholesale after
 # the fork. reclean is the sweep that catches both, retroactively.
-# Optional argument: path to a local CHECKSUMS.json to audit against
+# Optional argument 1: path to a local CHECKSUMS.json to audit against
 # instead of fetching the template's remote manifest (used by
-# reclean_test fixtures).
+# reclean_test fixtures). Optional `each` token, as argument 2 or as
+# argument 1 alone: prompt per finding (files in manifest order, then
+# each stale import line, the vendored attribute, the SUPPORT.md
+# repoint) so a file the fork re-added on purpose can be kept while
+# the rest is cleaned - a declined finding still counts as debris, so
+# the exit stays 1 until everything is gone. just passes recipe
+# arguments through raw under [positional-arguments], so
+# `just reclean each` and `just reclean manifest.json each` are the
+# only spellings (there is no `each=true` named-argument form).
 # [positional-arguments] keeps this recipe self-contained in derived
 # repos, whose root justfile lacks `set positional-arguments` (#367)
 [group('Template Maintenance')]
 [positional-arguments]
-reclean manifest='':
+reclean manifest='' each='':
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -251,14 +260,42 @@ reclean manifest='':
     }
     trap cleanup EXIT
 
-    if [[ -n "${1:-}" ]]; then
-        # Local manifest path (reclean_test fixtures); the audit logic
-        # is identical either way
-        if [[ ! -f "$1" ]]; then
-            echo "{{RED}}Error: manifest file not found: $1{{NORMAL}}"
+    # Per-finding prompts (`just reclean each`): just hands recipe
+    # arguments through raw under [positional-arguments], so the
+    # literal token is the whole interface. A bare `each` in the
+    # first slot means "remote manifest, per-finding prompts";
+    # anything but `each` in the second slot is a typo that would
+    # otherwise be silently ignored - error instead
+    EACH=false
+    MANIFEST_ARG=""
+    if [[ "${1:-}" == each ]]; then
+        EACH=true
+    elif [[ -n "${1:-}" ]]; then
+        MANIFEST_ARG="$1"
+    fi
+    if [[ -n "${2:-}" ]]; then
+        if [[ "$2" == each ]]; then
+            EACH=true
+        else
+            echo "{{RED}}Error: unknown option: $2 (the only option is the literal token 'each'){{NORMAL}}"
             exit 1
         fi
-        MANIFEST_SOURCE="$1"
+    fi
+
+    if [[ -n "$MANIFEST_ARG" ]]; then
+        # Local manifest path (reclean_test fixtures); the audit logic
+        # is identical either way
+        if [[ ! -f "$MANIFEST_ARG" ]]; then
+            echo "{{RED}}Error: manifest file not found: $MANIFEST_ARG{{NORMAL}}"
+            # A dash-prefixed argument is someone reaching for a
+            # flag-style option that does not exist - say so instead
+            # of leaving a bare file-not-found
+            if [[ "$MANIFEST_ARG" == -* ]]; then
+                echo "{{YELLOW}}(dash-style options do not exist - the only option is the literal token 'each'){{NORMAL}}"
+            fi
+            exit 1
+        fi
+        MANIFEST_SOURCE="$MANIFEST_ARG"
     else
         # The manifest is fetched from the template repo's main branch,
         # live, on purpose: the debris list must track the template's
@@ -370,14 +407,18 @@ reclean manifest='':
     # performs, down to the same anchored, quoted pattern: just
     # import paths are quoted string literals, so requiring the
     # quotes keeps a user's own `import 'my-testing.just'` and
-    # trailing-comment mentions of the template path out of the audit
+    # trailing-comment mentions of the template path out of the
+    # audit. Identical duplicate lines are one finding (first
+    # occurrence, awk '!seen[$0]++'): the strip removes every copy of
+    # a line, so collecting per copy would let an approved first copy
+    # remove a declined second copy while crediting it as skipped
     leftover_imports=""
     if [[ -f justfile ]]; then
         while IFS= read -r line; do
             echo "  {{YELLOW}}⚠{{NORMAL}} justfile: $line (clean_template should have stripped it)"
             leftover_imports+="$line"$'\n'
             ((findings += 1))
-        done < <(grep -E "^[[:space:]]*import\??[[:space:]]+['\"]\.just/(testing|clean-template)\.just['\"]" justfile 2>/dev/null)
+        done < <(grep -E "^[[:space:]]*import\??[[:space:]]+['\"]\.just/(testing|clean-template)\.just['\"]" justfile 2>/dev/null | awk '!seen[$0]++')
     fi
 
     # --- Audit 3: .just/** linguist-vendored in .gitattributes ---
@@ -385,7 +426,10 @@ reclean manifest='':
     # single-star .just/* never crosses into .just/lib/
     # The value is anchored on both ends so a line that *un-vendors*
     # the tree (-linguist-vendored, linguist-vendored=false) cannot
-    # read as vendored. Still a best-effort
+    # read as vendored. A leading / is accepted because a pattern
+    # that already contains a slash is directory-anchored either way -
+    # `/.just/** linguist-vendored` is a common spelling in the wild
+    # (#492). Still a best-effort
     # textual match: `linguist-vendored=true` is valid gitattributes
     # syntax this does not credit (the failure mode is one harmless
     # duplicate appended line), and a later negating line such as
@@ -395,9 +439,9 @@ reclean manifest='':
     vendored_ok=false
     single_star=false
     if [[ -f .gitattributes ]]; then
-        if grep -qE '^[[:space:]]*\.just/\*\*[[:space:]]+linguist-vendored([[:space:]]|$)' .gitattributes; then
+        if grep -qE '^[[:space:]]*/?\.just/\*\*[[:space:]]+linguist-vendored([[:space:]]|$)' .gitattributes; then
             vendored_ok=true
-        elif grep -qE '^[[:space:]]*\.just/\*[[:space:]]+linguist-vendored([[:space:]]|$)' .gitattributes; then
+        elif grep -qE '^[[:space:]]*/?\.just/\*[[:space:]]+linguist-vendored([[:space:]]|$)' .gitattributes; then
             single_star=true
         fi
     fi
@@ -438,24 +482,51 @@ reclean manifest='':
     echo
     echo "Found $findings issue(s)."
     echo "{{YELLOW}}Review each path above before answering: a file you re-added yourself (your own codecov.yml, for example) is indistinguishable from debris - answer n and remove real debris by hand if in doubt{{NORMAL}}"
-    echo "Fix all of the above? (y/N)"
-    response=""
-    if ! read -r response; then
+    if [[ "$EACH" == true ]]; then
+        echo "{{BLUE}}Per-finding mode - each finding is asked about in turn; answer y to fix it, anything else to leave it{{NORMAL}}"
+    else
+        echo "Fix all of the above? (y/N)"
         response=""
-    fi
-    if [[ ! "$response" =~ ^[Yy]$ ]]; then
-        echo "{{YELLOW}}Leaving everything as-is{{NORMAL}}"
-        echo "Run 'just reclean' again and answer y to fix, or clean up by hand."
-        exit 1
+        if ! read -r response; then
+            response=""
+        fi
+        if [[ ! "$response" =~ ^[Yy]$ ]]; then
+            echo "{{YELLOW}}Leaving everything as-is{{NORMAL}}"
+            echo "Run 'just reclean' again and answer y to fix, or clean up by hand."
+            exit 1
+        fi
     fi
 
-    # --- Fix (all-or-nothing; validate_cleaned_path already vetted
-    # --- every path below, and declined entries are never touched) ---
+    # Ask one y/N question about a single finding ($1, short
+    # description) in each-mode. The default mode returns 0
+    # unconditionally: its single y/N above already approved every
+    # fix below. EOF counts as n, the same shape as the
+    # all-or-nothing read above
+    confirm_fix() {
+        local response=""
+        if [[ "$EACH" != true ]]; then
+            return 0
+        fi
+        echo "  $1 (y/N)"
+        if ! read -r response; then
+            response=""
+        fi
+        [[ "$response" =~ ^[Yy]$ ]]
+    }
+
+    # --- Fix (validate_cleaned_path already vetted every path below,
+    # --- and declined entries are never touched; the default mode was
+    # --- approved wholesale above, each-mode asks per finding and a n
+    # --- leaves that finding as-is) ---
     fixed=0
     unfixed=0
+    skipped=0
 
     if [[ -n "$leftover_files" ]]; then
-        while IFS= read -r entry; do
+        # The entry lines stream on fd 3, not stdin: a <<< redirection
+        # on the loop would otherwise feed the loop's own data to
+        # confirm_fix's prompt reads instead of the recipe's stdin
+        while IFS= read -r -u 3 entry; do
             # <<<"$leftover_files" appends one newline to a string
             # that already ends in one, so an empty final line must
             # be skipped (rm -f "" succeeds and would misreport)
@@ -468,6 +539,11 @@ reclean manifest='':
                 || { [[ -d "$entry" ]] && ! in_dir_allowlist "$entry"; }; then
                 echo "  {{RED}}✗{{NORMAL}} $entry changed since the audit - never touched"
                 ((unfixed += 1))
+                continue
+            fi
+            if ! confirm_fix "Remove $entry?"; then
+                echo "  {{BLUE}}⊘{{NORMAL}} $entry left as-is"
+                ((skipped += 1))
                 continue
             fi
             if [[ -d "$entry" ]]; then
@@ -487,31 +563,76 @@ reclean manifest='':
                     ((unfixed += 1))
                 fi
             fi
-        done <<<"$leftover_files"
+        done 3<<< "$leftover_files"
     fi
 
     if [[ -n "$leftover_imports" ]]; then
-        # Same anchored, quoted patterns _remove_template_files uses:
-        # only quoted imports of the template's own
-        # .just/testing.just / .just/clean-template.just are deleted
-        sed -i.tmp -E -e "/^[[:space:]]*import\??[[:space:]]+['\"]\.just\/testing\.just['\"]/d" -e "/^[[:space:]]*import\??[[:space:]]+['\"]\.just\/clean-template\.just['\"]/d" justfile
-        rm -f justfile.tmp
-        echo "  {{GREEN}}✓{{NORMAL}} stripped stale template imports from justfile"
-        ((fixed += 1))
+        # Each collected import line is asked about in each-mode;
+        # approved lines are then removed in one exact whole-line
+        # pass. grep -vxFf - fixed-string whole-line match against
+        # the lines the audit read out of justfile - needs no
+        # escaping and deletes exactly those lines, duplicates
+        # included, the same set the one-shot sed it replaced
+        # removed: in the default mode every line is approved.
+        # Like the file loop above, the lines stream on fd 3 so
+        # confirm_fix keeps reading prompt answers from stdin
+        approved_imports=""
+        while IFS= read -r -u 3 line; do
+            # <<<"$leftover_imports" appends one newline to a string
+            # that already ends in one, so an empty final line must
+            # be skipped (an empty fixed pattern would match blank
+            # lines)
+            [[ -n "$line" ]] || continue
+            if ! confirm_fix "Strip stale template import: $line"; then
+                echo "  {{BLUE}}⊘{{NORMAL}} justfile: $line left as-is"
+                ((skipped += 1))
+                continue
+            fi
+            approved_imports+="$line"$'\n'
+        done 3<<< "$leftover_imports"
+        if [[ -n "$approved_imports" ]]; then
+            grep_rc=0
+            grep -vxFf <(printf '%s' "$approved_imports") justfile > justfile.tmp || grep_rc=$?
+            # grep -v exit 1 means no lines survived the filter - a
+            # justfile of nothing but stale imports, where empty is
+            # the correct result; 2 and up are real errors
+            if [[ $grep_rc -gt 1 ]]; then
+                rm -f justfile.tmp
+                echo "  {{RED}}✗{{NORMAL}} could not strip stale template imports from justfile"
+                ((unfixed += 1))
+            else
+                # cat > writes through justfile's inode, preserving
+                # its file mode; mv would apply the umask default to
+                # the fresh temp file (the sed -i this replaced kept
+                # the mode too)
+                cat justfile.tmp > justfile
+                rm -f justfile.tmp
+                echo "  {{GREEN}}✓{{NORMAL}} stripped stale template imports from justfile"
+                ((fixed += 1))
+            fi
+        fi
     fi
 
     if [[ "$vendored_ok" == false ]]; then
-        if [[ -f .gitattributes ]]; then
-            printf '\n# .just/ modules are vendored template tooling - keep them out of\n# GitHub language statistics (added by reclean)\n.just/** linguist-vendored\n' >> .gitattributes
+        if confirm_fix "Add .just/** linguist-vendored to .gitattributes"; then
+            if [[ -f .gitattributes ]]; then
+                printf '\n# .just/ modules are vendored template tooling - keep them out of\n# GitHub language statistics (added by reclean)\n.just/** linguist-vendored\n' >> .gitattributes
+            else
+                printf '# .gitattributes\n\n# .just/ modules are vendored template tooling - keep them out of\n# GitHub language statistics (added by reclean)\n.just/** linguist-vendored\n' > .gitattributes
+            fi
+            echo "  {{GREEN}}✓{{NORMAL}} marked .just/** linguist-vendored in .gitattributes"
+            ((fixed += 1))
         else
-            printf '# .gitattributes\n\n# .just/ modules are vendored template tooling - keep them out of\n# GitHub language statistics (added by reclean)\n.just/** linguist-vendored\n' > .gitattributes
+            echo "  {{BLUE}}⊘{{NORMAL}} .gitattributes left without the vendored line"
+            ((skipped += 1))
         fi
-        echo "  {{GREEN}}✓{{NORMAL}} marked .just/** linguist-vendored in .gitattributes"
-        ((fixed += 1))
     fi
 
     if [[ "$support_stale" == true ]]; then
-        if GITHUB_ORG_REPO=$(origin_org_repo); then
+        if ! confirm_fix "Repoint .github/SUPPORT.md at this repo"; then
+            echo "  {{BLUE}}⊘{{NORMAL}} .github/SUPPORT.md left pointing at the template tracker"
+            ((skipped += 1))
+        elif GITHUB_ORG_REPO=$(origin_org_repo); then
             read -r GITHUB_ORG GITHUB_REPO <<<"$GITHUB_ORG_REPO"
             repoint_support_md .github/SUPPORT.md "$GITHUB_ORG" "$GITHUB_REPO" > .github/SUPPORT.md.tmp
             # Same anchoring as _clean_support's verify: exactly what
@@ -534,7 +655,7 @@ reclean manifest='':
         fi
     fi
 
-    if [[ "$unfixed" -gt 0 || -n "$declined" ]]; then
+    if [[ "$unfixed" -gt 0 || "$skipped" -gt 0 || -n "$declined" ]]; then
         declined_count=0
         if [[ -n "$declined" ]]; then
             # grep -c prints 0 and exits 1 when nothing matches; || true
@@ -542,7 +663,15 @@ reclean manifest='':
             declined_count=$(printf '%s\n' "$declined" | grep -c . || true)
         fi
         echo
-        echo "{{YELLOW}}Not everything could be fixed - $unfixed fix(es) failed, $declined_count entry/entries declined (charter or directory allowlist) and left untouched - see above{{NORMAL}}"
+        # The skipped segment prints only when something was skipped
+        # (each-mode only), keeping the default-mode output unchanged
+        if [[ "$skipped" -gt 0 ]]; then
+            echo "{{YELLOW}}Not everything could be fixed - $unfixed fix(es) failed, $skipped finding(s) left as-is at the prompt, $declined_count entry/entries declined (charter or directory allowlist) and left untouched - see above{{NORMAL}}"
+            echo "{{YELLOW}}Skipped findings are still debris - this audit keeps exiting 1 until they{{NORMAL}}"
+            echo "{{YELLOW}}are gone - remove them by hand if they are intentional, or answer y next time{{NORMAL}}"
+        else
+            echo "{{YELLOW}}Not everything could be fixed - $unfixed fix(es) failed, $declined_count entry/entries declined (charter or directory allowlist) and left untouched - see above{{NORMAL}}"
+        fi
         if [[ "$declined_count" -gt 0 ]]; then
             echo "{{YELLOW}}Declined entries are never touched, so this audit keeps exiting 1 until they are{{NORMAL}}"
             echo "{{YELLOW}}gone - remove them by hand, or report the manifest entries to the template repo{{NORMAL}}"
