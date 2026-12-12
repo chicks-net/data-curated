@@ -272,16 +272,42 @@ def list_files_in_folder(folder_id: str, trashed: bool) -> list[dict[str, Any]]:
     )
 
 
+def list_child_folders(folder_id: str) -> list[dict[str, Any]]:
+    """List a folder's child folders structurally.
+
+    The children query is deliberately unfiltered (``trashed = false``
+    only) with the folder mimeType applied locally: Drive's search index
+    can silently omit folders from indexed queries — a Drive-wide
+    ``mimeType = folder`` sweep missed subfolders that structural
+    ``'id' in parents`` listings still returned — so folder discovery
+    must not depend on it. Non-folder children are ignored here; files
+    are listed per folder by ``list_files_in_folder``.
+    """
+    children = gog_list_all(
+        parent=folder_id,
+        query="trashed = false",
+        fields=f"files({FOLDER_FIELDS},mimeType),nextPageToken",
+    )
+    return [c for c in children if c.get("mimeType") == FOLDER_MIMETYPE]
+
+
 def collect_folders(root_folder_id: str, recurse: bool) -> list[dict[str, Any]]:
     """Collect the root folder and (optionally) all descendant folders.
 
     Each returned dict has keys: id, name, parent_folder_id.
     The root folder is included as the first entry.
 
-    gog's drive command can only list — there is no files.get — so the
-    whole folder tree is fetched in one sweep and the subtree under the
-    root is assembled locally. The sweep also resolves the root folder's
-    own name and parent, which per-folder listing cannot provide.
+    gog's drive command can only list — there is no files.get — so one
+    Drive-wide folder sweep resolves the root folder's own name and
+    parent, which per-folder listings cannot provide.
+
+    Descendants are discovered structurally, one unfiltered children
+    listing per folder (see ``list_child_folders``): the Drive-wide sweep
+    resolves the root's name but cannot be trusted to enumerate the
+    subtree, because Drive's search index can omit folders from indexed
+    queries — observed with folders moved between Drive locations, whose
+    subfolders stayed invisible to the sweep for months while structural
+    ``'id' in parents`` listings always saw them.
     """
     all_folders = gog_list_all(
         query=f"mimeType = '{FOLDER_MIMETYPE}'",
@@ -289,14 +315,10 @@ def collect_folders(root_folder_id: str, recurse: bool) -> list[dict[str, Any]]:
     )
 
     by_id: dict[str, dict[str, Any]] = {}
-    children: dict[str, list[dict[str, Any]]] = {}
     for folder in all_folders:
         fid = folder.get("id")
-        if not fid or fid in by_id:
-            continue
-        by_id[fid] = folder
-        for parent in folder.get("parents") or []:
-            children.setdefault(parent, []).append(folder)
+        if fid and fid not in by_id:
+            by_id[fid] = folder
 
     root = by_id.get(root_folder_id)
     if root is None:
@@ -319,14 +341,14 @@ def collect_folders(root_folder_id: str, recurse: bool) -> list[dict[str, Any]]:
     if not recurse:
         return collected
 
-    # BFS through the folder tree.
+    # BFS through the folder tree, discovering children structurally.
     queue: list[str] = [root_folder_id]
     seen: set[str] = {root_folder_id}
     while queue:
         current = queue.pop(0)
-        for child in children.get(current, []):
-            cid = child["id"]
-            if cid in seen:
+        for child in list_child_folders(current):
+            cid = child.get("id")
+            if not cid or cid in seen:
                 continue
             seen.add(cid)
             collected.append(
