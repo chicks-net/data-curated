@@ -11,17 +11,26 @@
 # core.hooksPath (instead of copying into .git/hooks/) keeps the hook
 # version-controlled with no copy drift: the tracked file IS the
 # running hook, and enable/disable is one git config line.
+#
+# .githooks/ ships with a template-repo checkout but not with derived
+# repos ('just update_from_template' syncs only the .just/ tree), so
+# hooks_install also downloads the pre-commit hook from template-repo
+# main when the file is missing (#493) - the same trust model the
+# sync itself already applies to every file it writes into .just/.
 
-# install the tracked .githooks/ via core.hooksPath
+# install the tracked .githooks/ via core.hooksPath (downloading the
+# hook from template-repo when a derived repo does not carry it, #493)
 [group('Process')]
 hooks_install:
     #!/usr/bin/env bash
     set -euo pipefail # strict mode
 
-    if [[ ! -x .githooks/pre-commit ]]; then
-        echo "{{RED}}Error: .githooks/pre-commit is missing or not executable{{NORMAL}}"
-        echo "{{YELLOW}}Re-checkout the repo or run: chmod +x .githooks/pre-commit{{NORMAL}}"
-        echo "{{YELLOW}}(.githooks/ ships with the checkout - 'just update_from_template' syncs only .just/ files){{NORMAL}}"
+    # a directory at the hook path would make every later step lie
+    # (core.hooksPath would point at it, and the hook would silently
+    # never run), so name it explicitly instead of letting the
+    # provisioning mv crash obscurely
+    if [[ -d .githooks/pre-commit ]]; then
+        echo "{{RED}}Error: .githooks/pre-commit is a directory, not a hook file{{NORMAL}}"
         exit 1
     fi
 
@@ -67,6 +76,45 @@ hooks_install:
             echo "{{YELLOW}}Warning: core.hooksPath takes over hook lookup from $HOOKS_DIR - these will stop running (not migrated):{{NORMAL}}"
             echo "$EXISTING_LOCAL_HOOKS"
         fi
+    fi
+
+    # Provision the hook file. .githooks/ ships with a template-repo
+    # checkout, but derived repos receive .just/ only through
+    # update_from_template (the sync charter covers no other tree), so
+    # a repo that adopted the recipes has hooks.just but no hook to
+    # install (#493). Download it from template-repo main instead of
+    # failing - the same trust model update_from_template already
+    # applies, writing template-controlled files into .just/ that the
+    # recipes then execute. The temp file lives beside the real hook
+    # and only a complete download moves into place, so a failed
+    # fetch never leaves a truncated or empty hook behind.
+    if [[ ! -f .githooks/pre-commit ]]; then
+        if ! command -v curl &>/dev/null; then
+            echo "{{RED}}Error: .githooks/pre-commit is missing and curl is not on PATH{{NORMAL}}"
+            echo "{{YELLOW}}curl fetches the hook from template-repo ('just update_from_template' requires it too){{NORMAL}}"
+            exit 1
+        fi
+        mkdir -p .githooks
+        TEMPLATE_URL="https://raw.githubusercontent.com/fini-net/template-repo/main"
+        temp_hook=".githooks/pre-commit.download-tmp"
+        # -f fails the transfer on HTTP errors so a 404 cannot land
+        # as an HTML error page; the -s test rejects empty bodies
+        if ! curl -sSL -f "$TEMPLATE_URL/.githooks/pre-commit" -o "$temp_hook" || [[ ! -s "$temp_hook" ]]; then
+            rm -f "$temp_hook"
+            echo "{{RED}}Error: could not download .githooks/pre-commit from template-repo{{NORMAL}}"
+            echo "{{YELLOW}}Check connectivity and retry, or copy the hook from a fini-net/template-repo checkout{{NORMAL}}"
+            exit 1
+        fi
+        chmod +x "$temp_hook"
+        mv "$temp_hook" .githooks/pre-commit
+        echo "{{GREEN}}✓ downloaded .githooks/pre-commit from template-repo{{NORMAL}}"
+        echo "{{YELLOW}}commit it so the checkout carries it: git add .githooks/pre-commit{{NORMAL}}"
+        echo "{{YELLOW}}(delete the file and re-run to re-fetch the current template version){{NORMAL}}"
+    elif [[ ! -x .githooks/pre-commit ]]; then
+        # present but not executable: fix the bit, never overwrite
+        # local changes
+        chmod +x .githooks/pre-commit
+        echo "{{GREEN}}✓ chmod +x .githooks/pre-commit{{NORMAL}}"
     fi
 
     git config core.hooksPath .githooks
