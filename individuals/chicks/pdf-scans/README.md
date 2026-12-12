@@ -1,9 +1,9 @@
 # PDF Scans Database
 
 Metadata for scanned PDFs stored in a Google Drive folder, fetched via
-[gogcli](https://github.com/steipete/gogcli). File-level metadata is
-collected without downloading file contents (fetch-pdfs.py); page counts
-are added by a second script (count-pages.py) that downloads each PDF to
+[gogcli](https://github.com/openclaw/gogcli). File-level metadata is
+collected without downloading file contents (`fetch-pdfs.py`); page counts
+are added by a second script (`count-pages.py`) that downloads each PDF to
 a throwaway temp file, counts its pages, and deletes the download
 immediately — **no PDF contents are ever persisted, no OCR is performed**.
 (The Brother scanner already embedded an OCR layer in the PDF.)
@@ -38,8 +38,10 @@ just pdf-scans-status
 
 ## Requirements
 
-- [`gog`](https://github.com/steipete/gogcli) — Google CLI used for Drive
-  access: `brew install gogcli`
+- [`gog`](https://github.com/openclaw/gogcli) — Google CLI used for Drive
+  access: `brew install openclaw/tap/gogcli`; other install options (Go,
+  Docker, source builds) are in the repo's
+  [install guide](https://github.com/openclaw/gogcli/blob/main/docs/install.md)
 - Python 3.11+ (uses `tomllib` from the standard library)
 - [`uv`](https://docs.astral.sh/uv/) — runs the fetcher:
   `curl -LsSf https://astral.sh/uv/install.sh | sh`
@@ -50,13 +52,17 @@ just pdf-scans-status
 
 ## Setup (one-time)
 
-1. `brew install gogcli`
-2. `gog auth`
+1. `brew install openclaw/tap/gogcli`
+2. `gog auth setup`
 
-That's it. gogcli ships its own OAuth client, so there is no Google Cloud
-project to create, no Drive API to enable, no OAuth consent screen, and no
-`credentials.json` to download — the same setup The Tower's playlog fetch
-already uses.
+The guided flow walks through the Google Cloud project, the OAuth client,
+and account authorization — Drive is the only service this project needs,
+and the same `gog` installation already serves The Tower's playlog fetch.
+The gogcli repo has the canonical instructions: the
+[install guide](https://github.com/openclaw/gogcli/blob/main/docs/install.md)
+for install options and the
+[quickstart](https://github.com/openclaw/gogcli/blob/main/docs/quickstart.md)
+for the OAuth client walkthrough.
 
 ## Configuration
 

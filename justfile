@@ -579,7 +579,7 @@ fetch-the-tower FORCE="":
     esac
 
     if ! command -v gog >/dev/null 2>&1; then
-        echo "{{RED}}gog is not installed (brew install gogcli){{NORMAL}}" >&2
+        echo "{{RED}}gog is not installed (brew install openclaw/tap/gogcli){{NORMAL}}" >&2
         exit 1
     fi
 
@@ -588,7 +588,7 @@ fetch-the-tower FORCE="":
 
     echo "{{GREEN}}Fetching $sheet_range with gog{{NORMAL}}"
     if ! gog sheets get "$sheet_id" "$sheet_range" --plain > "$tmp"; then
-        echo "{{RED}}gog fetch failed; is gog authenticated? (gog auth){{NORMAL}}" >&2
+        echo "{{RED}}gog fetch failed; is gog authenticated? (gog auth doctor){{NORMAL}}" >&2
         exit 1
     fi
 

@@ -3,9 +3,7 @@
 Fetch metadata for scanned PDFs in Google Drive and store it in a SQLite
 database.
 
-Drive access goes through gogcli (``gog drive ls``), so there is no Google
-Cloud project to create, no Drive API to enable, and no OAuth client ID to
-download — ``gog auth`` is the only one-time setup step. Only file-level
+Drive access goes through gogcli (``gog drive ls``). Only file-level
 metadata is collected — no PDF contents are downloaded, no OCR is performed.
 Re-runs are idempotent via ``INSERT OR REPLACE``.
 
@@ -17,8 +15,8 @@ field is not collected at all.
 
 Setup (one-time):
 
-1. ``brew install gogcli``
-2. ``gog auth``
+1. ``brew install openclaw/tap/gogcli``
+2. ``gog auth setup`` (guided Google Cloud / OAuth client / account flow)
 
 See ``README.md`` for full details.
 """
@@ -102,8 +100,9 @@ def ensure_gog_available() -> None:
     if shutil.which("gog") is None:
         print(
             "Error: gog is not installed.\n"
-            "Install it with: brew install gogcli\n"
-            "Then authenticate once with: gog auth",
+            "Install it with: brew install openclaw/tap/gogcli\n"
+            "(other install options: https://github.com/openclaw/gogcli)\n"
+            "Then authenticate once with: gog auth setup",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -145,7 +144,7 @@ def gog_drive_ls(
         detail = (proc.stderr or proc.stdout).strip()
         raise GogError(
             f"gog drive ls failed (exit {proc.returncode}): {detail}\n"
-            "  Hint: is gog authenticated? Try: gog auth"
+            "  Hint: is gog authenticated? Try: gog auth doctor"
         )
     try:
         return json.loads(proc.stdout)

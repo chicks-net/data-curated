@@ -9,7 +9,7 @@
 fetch-pdf-metadata *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    just _require_command gog "Install with: brew install gogcli"
+    just _require_command gog "Install with: brew install openclaw/tap/gogcli"
     just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
     echo "{{GREEN}}Fetching PDF metadata from Google Drive...{{NORMAL}}"
     # With no args, fetch-pdfs.py reads config.toml
@@ -25,7 +25,7 @@ fetch-pdf-metadata *args:
 count-pdf-pages *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    just _require_command gog "Install with: brew install gogcli"
+    just _require_command gog "Install with: brew install openclaw/tap/gogcli"
     just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
     echo "{{GREEN}}Counting PDF pages...{{NORMAL}}"
     # With no args, count-pages.py reads pdfs.db
