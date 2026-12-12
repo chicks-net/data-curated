@@ -28,6 +28,7 @@ Each directory could be something interesting....
   - 📍 [**chicks/google-maps/**](individuals/chicks/google-maps/) - Google Maps review data processing
   - 💼 [**chicks/jobs/**](individuals/chicks/jobs/) - Career history and employer data
   - 🎵 [**chicks/music/**](individuals/chicks/music/) - Spotify playlists with LRCLIB lyrics and language detection
+  - 📄 [**chicks/pdf-scans/**](individuals/chicks/pdf-scans/) - Scanned PDF metadata and page counts from Google Drive with charts
   - 🎬 [**chicks/youtube/**](individuals/chicks/youtube/) - YouTube video metadata with blog linking
   - 🏆 [**github-contrib/**](individuals/github-contrib/) - Contributor ranking tools and visualizations
 - 📊 [**lottery/**](lottery/) - NY lottery winning numbers (CSV) and CA jackpot tracker (Go/SQLite) with charts
