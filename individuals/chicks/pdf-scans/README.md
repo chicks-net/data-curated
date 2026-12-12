@@ -240,16 +240,18 @@ The script drives `gog drive ls` (Drive API v3 under the hood) to list PDFs
 in the target folder (and optionally subfolders) without downloading file
 contents:
 
-1. Fetches the folder tree in one sweep — gog's drive command can only list, so every folder in the Drive is fetched at once and the subtree under the configured root is assembled locally (this also resolves the root folder's own name, since there is no per-file `get`).
-2. For each folder in the tree, lists active PDFs and trashed PDFs separately so trashed files are recorded with `trashed=1` and `trashed_time` rather than silently skipped.
-3. Follows gog's pagination envelope (`has_more` / `nextPageToken`) so folders with more than 1000 files are handled.
-4. Upserts each file via `INSERT OR REPLACE` — re-runs are idempotent.
-5. Records a `fetch_history` row for the run (used by `just pdf-scans-status` and `just db-status`).
+1. Resolves the root folder's name and parent with one Drive-wide folder sweep — gog's drive command can only list (no per-file `get`), so the sweep is the only way to name the configured root.
+2. Discovers descendant folders structurally: one unfiltered children listing per folder, filtered by mimeType locally. This is deliberate: Drive's search index can silently omit folders from indexed queries — the `ShuttGenealogy` subtree stayed invisible to a Drive-wide `mimeType = folder` sweep for months (the folders had been moved), while structural `'id' in parents` listings always saw them.
+3. For each folder in the tree, lists active PDFs and trashed PDFs separately so trashed files are recorded with `trashed=1` and `trashed_time` rather than silently skipped.
+4. Follows gog's pagination envelope (`has_more` / `nextPageToken`) so folders with more than 1000 files are handled.
+5. Upserts each file via `INSERT OR REPLACE` — re-runs are idempotent.
+6. Records a `fetch_history` row for the run (used by `just pdf-scans-status` and `just db-status`).
 
-Folder-tree discovery lists every folder in the whole Drive, not just the
-configured root's subtree, because that is the only way to resolve the root
-folder's name with a list-only API. On a very large Drive this sweep is the
-slowest part of the run; the per-folder PDF listings only touch the subtree.
+The Drive-wide folder sweep still lists every folder in the whole Drive,
+not just the configured root's subtree, because that is the only way to
+resolve the root folder's name with a list-only API. On a very large Drive
+this sweep is the slowest part of the run; the per-folder children and PDF
+listings only touch the subtree.
 
 ### Page counting
 

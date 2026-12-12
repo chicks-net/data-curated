@@ -21,6 +21,8 @@ _spec = importlib.util.spec_from_file_location("fetch_pdfs", _SCRIPT_PATH)
 fetch_pdfs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fetch_pdfs)
 
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
 FILE_FIXTURE = {
     "id": "1abcDEF_notrealfileid000000000000000",
     "name": "2023-09-14 Tax Return - Acme Corp.pdf",
@@ -129,55 +131,131 @@ class GogListAllTest(unittest.TestCase):
                 fetch_pdfs.gog_list_all(query="q", fields="f")
 
 
+class ListChildFoldersTest(unittest.TestCase):
+    """list_child_folders must not rely on indexed mimeType queries."""
+
+    def test_filters_to_folders_client_side(self) -> None:
+        children = [
+            {"id": "sub-1", "name": "Taxes", "mimeType": FOLDER_MIME},
+            {"id": "file-1", "name": "doc.pdf", "mimeType": "application/pdf"},
+        ]
+        calls = []
+
+        def fake_gog_list_all(**kwargs):  # noqa: ARG001
+            calls.append(kwargs)
+            return children
+
+        with mock.patch.object(fetch_pdfs, "gog_list_all", fake_gog_list_all):
+            kids = fetch_pdfs.list_child_folders("scan-root")
+
+        self.assertEqual([k["id"] for k in kids], ["sub-1"])
+        self.assertEqual(calls[0]["parent"], "scan-root")
+        # The query must stay unfiltered: Drive's search index can omit
+        # folders that structural parent listings still return.
+        self.assertEqual(calls[0]["query"], "trashed = false")
+        self.assertNotIn("mimeType", calls[0]["query"])
+
+    def test_empty_children(self) -> None:
+        with mock.patch.object(fetch_pdfs, "gog_list_all", return_value=[]):
+            self.assertEqual(fetch_pdfs.list_child_folders("scan-root"), [])
+
+
 class CollectFoldersTest(unittest.TestCase):
-    FOLDERS = [
+    """collect_folders: root name via the Drive-wide sweep, subtree via
+    structural discovery — the sweep's index can miss subfolders."""
+
+    # Drive-wide folder sweep: resolves the root's name/parent, but (like
+    # the real Drive index quirk) misses the scan-root subfolders below.
+    DRIVE_FOLDERS = [
         {"id": "drive-root", "name": "My Drive", "parents": ["0AA5"]},
         {"id": "scan-root", "name": "Scans", "parents": ["drive-root"]},
-        {"id": "sub-1", "name": "Taxes 2023", "parents": ["scan-root"]},
-        {"id": "sub-1-1", "name": "State", "parents": ["sub-1"]},
-        {"id": "sub-2", "name": "Medical", "parents": ["scan-root"]},
         {"id": "elsewhere", "name": "Unrelated", "parents": ["drive-root"]},
     ]
 
-    def _collect(self, recurse):
-        with mock.patch.object(
-            fetch_pdfs, "gog_list_all", return_value=self.FOLDERS
-        ):
+    # Structural children per folder, by parent id.
+    CHILDREN = {
+        "scan-root": [
+            {"id": "sub-1", "name": "Taxes 2023", "mimeType": FOLDER_MIME},
+            {"id": "file-1", "name": "doc.pdf", "mimeType": "application/pdf"},
+            {"id": "sub-2", "name": "Medical", "mimeType": FOLDER_MIME},
+        ],
+        "sub-1": [
+            {"id": "sub-1-1", "name": "State", "mimeType": FOLDER_MIME},
+        ],
+        "sub-2": [],
+        "sub-1-1": [],
+    }
+
+    def _collect(self, recurse, sweep=None, children=None):
+        sweep = self.DRIVE_FOLDERS if sweep is None else sweep
+        children = self.CHILDREN if children is None else children
+
+        def fake_gog_list_all(*, parent=None, **kwargs):  # noqa: ARG001
+            if parent is None:
+                return sweep
+            return children.get(parent, [])
+
+        with mock.patch.object(fetch_pdfs, "gog_list_all", fake_gog_list_all):
             return fetch_pdfs.collect_folders("scan-root", recurse)
 
-    def test_recursive_bfs_subtree_only(self) -> None:
+    def test_recursive_bfs_discovers_subtree_missed_by_sweep(self) -> None:
         collected = self._collect(recurse=True)
+        # sub-1, sub-2, and sub-1-1 are absent from DRIVE_FOLDERS;
+        # only structural discovery finds them.
         self.assertEqual(
             [f["id"] for f in collected],
             ["scan-root", "sub-1", "sub-2", "sub-1-1"],
         )
         self.assertEqual(collected[0]["name"], "Scans")
         self.assertEqual(collected[0]["parent_folder_id"], "drive-root")
+        self.assertEqual(collected[1]["name"], "Taxes 2023")
         self.assertEqual(collected[1]["parent_folder_id"], "scan-root")
+        self.assertEqual(collected[3]["name"], "State")
         self.assertEqual(collected[3]["parent_folder_id"], "sub-1")
+
+    def test_files_are_not_collected_as_folders(self) -> None:
+        collected = self._collect(recurse=True)
+        self.assertNotIn("file-1", [f["id"] for f in collected])
+
+    def test_folders_outside_subtree_excluded(self) -> None:
+        collected = self._collect(recurse=True)
+        self.assertNotIn("elsewhere", [f["id"] for f in collected])
+        self.assertNotIn("drive-root", [f["id"] for f in collected])
 
     def test_no_recurse_returns_root_only(self) -> None:
         collected = self._collect(recurse=False)
         self.assertEqual([f["id"] for f in collected], ["scan-root"])
 
     def test_missing_root_keeps_placeholder(self) -> None:
-        with mock.patch.object(fetch_pdfs, "gog_list_all", return_value=[]):
-            collected = fetch_pdfs.collect_folders("ghost", recurse=True)
+        collected = self._collect(recurse=True, sweep=[], children={})
         self.assertEqual(len(collected), 1)
-        self.assertEqual(collected[0]["id"], "ghost")
+        self.assertEqual(collected[0]["id"], "scan-root")
         self.assertIsNone(collected[0]["name"])
         self.assertIsNone(collected[0]["parent_folder_id"])
 
-    def test_duplicate_ids_ignored(self) -> None:
-        folders = self.FOLDERS + [dict(self.FOLDERS[1])]
-        with mock.patch.object(
-            fetch_pdfs, "gog_list_all", return_value=folders
-        ):
-            collected = fetch_pdfs.collect_folders("scan-root", recurse=True)
-        self.assertEqual(
-            [f["id"] for f in collected],
-            ["scan-root", "sub-1", "sub-2", "sub-1-1"],
-        )
+    def test_duplicate_or_idless_children_ignored(self) -> None:
+        children = {
+            "scan-root": [
+                {"id": "sub-1", "name": "Taxes", "mimeType": FOLDER_MIME},
+                {"id": "sub-1", "name": "Taxes", "mimeType": FOLDER_MIME},
+                {"id": None, "name": "broken", "mimeType": FOLDER_MIME},
+            ],
+            "sub-1": [],
+        }
+        collected = self._collect(recurse=True, children=children)
+        self.assertEqual([f["id"] for f in collected], ["scan-root", "sub-1"])
+
+    def test_cycle_does_not_loop_forever(self) -> None:
+        children = {
+            "scan-root": [
+                {"id": "sub-1", "name": "A", "mimeType": FOLDER_MIME},
+            ],
+            "sub-1": [
+                {"id": "scan-root", "name": "Back", "mimeType": FOLDER_MIME},
+            ],
+        }
+        collected = self._collect(recurse=True, children=children)
+        self.assertEqual([f["id"] for f in collected], ["scan-root", "sub-1"])
 
 
 class StoreFilesPrivacyTest(TempDbTestCase):
