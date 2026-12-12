@@ -101,7 +101,18 @@ cat("\nGenerating visualizations...\n")
 # 1. Pages per month
 p1 <- ggplot(monthly, aes(x = month, y = pages)) +
     geom_col(fill = "#002868", width = 22) +
-    scale_y_continuous(labels = comma) +
+    geom_text(
+        data = peak,
+        aes(label = paste0(
+            format(month, "%b %Y"), "\n",
+            format(pages, big.mark = ","), " pages"
+        )),
+        vjust = -0.3, size = 3.5, fontface = "bold", lineheight = 0.9
+    ) +
+    scale_y_continuous(
+        labels = comma,
+        expand = expansion(mult = c(0, 0.12))
+    ) +
     scale_x_date(date_labels = "%b %Y", date_breaks = "3 months") +
     labs(
         title = "Pages Scanned per Month",
