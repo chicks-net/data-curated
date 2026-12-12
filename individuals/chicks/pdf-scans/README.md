@@ -6,6 +6,7 @@ collected without downloading file contents (fetch-pdfs.py); page counts
 are added by a second script (count-pages.py) that downloads each PDF to
 a throwaway temp file, counts its pages, and deletes the download
 immediately — **no PDF contents are ever persisted, no OCR is performed**.
+(The Brother scanner already embedded an OCR layer in the PDF.)
 
 ## The graphs
 
