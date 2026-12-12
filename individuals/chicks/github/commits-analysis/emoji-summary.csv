@@ -1,9 +1,9 @@
 metric,value
-Total commits,5961
-Commits with emojis,2624
-Total emojis,3966
-Unique emojis,768
-Percentage of commits with emojis,44
+Total commits,5971
+Commits with emojis,2633
+Total emojis,3986
+Unique emojis,769
+Percentage of commits with emojis,44.1
 Average emojis per commit (when used),1.51
 Most common emoji,🛠
 Most common emoji frequency,95
