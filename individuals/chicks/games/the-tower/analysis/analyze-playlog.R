@@ -591,13 +591,21 @@ if (nrow(tournament_df) > 0) {
   print(tournament_summary)
   cat("\n")
   
-  tournament_df$Tier_Label <- paste0("T-", tournament_df$Tournament_Tier)
+  # Tournament tiers map to named leagues; unknown tiers keep the bare label.
+  tournament_leagues <- c("8" = "Platinum", "12" = "Champion", "17" = "Legend", "23" = "Mythic")
+  tournament_label <- function(tier) {
+    league <- tournament_leagues[as.character(tier)]
+    ifelse(is.na(league), sprintf("T-%d", as.integer(tier)),
+           sprintf("T-%d %s", as.integer(tier), league))
+  }
+
+  tournament_df$Tier_Label <- tournament_label(tournament_df$Tournament_Tier)
   tier_levels <- sort(unique(tournament_df$Tournament_Tier))
-  tournament_df$Tier_Factor <- factor(tournament_df$Tier_Label, levels = paste0("T-", tier_levels))
+  tournament_df$Tier_Factor <- factor(tournament_df$Tier_Label, levels = tournament_label(tier_levels))
   
   tournament_colors <- setNames(
     scales::hue_pal()(length(tier_levels)),
-    paste0("T-", tier_levels)
+    tournament_label(tier_levels)
   )
   
   p6 <- ggplot(tournament_df, aes(x = Date, y = `Finish Wave`, color = Tier_Factor)) +
@@ -938,7 +946,8 @@ cat("\n=== RECENT DISSONANT RUN STATS TABLE ===\n\n")
 # (not df_all, which is post-efficiency-filter and drops Utility runs whose
 # min/billion is huge due to tiny coin rewards).
 dissonant_df <- positive_tiers_df %>%
-  filter(!is.na(`Dissonant Run`) & `Dissonant Run` != "" & Tier > 0) %>%
+  # "no cards" runs are quest runs, not dissonant runs, so they stay out.
+  filter(`Dissonant Run` %in% c("Attack", "Defense", "Utility", "Ultimate Weapons") & Tier > 0) %>%
   mutate(
     `Finish Wave` = as.integer(`Finish Wave`),
     `Max Wave` = as.integer(`Max Wave`)
