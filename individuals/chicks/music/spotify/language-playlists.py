@@ -14,6 +14,7 @@ https://github.com/chicks-net/chicks-projects/issues/127:
 - low-confidence detections are skipped by default (the "New Soul" -> Catalan kind of error); --include-low-confidence opts in
 - `unknown`, `instrumental` and `undetectable` never get playlists: they have no language value, so the SQL only sees non-NULL languages
 - re-runs are idempotent: existing `Lang: *` playlists are diffed against the database and only the adds/removes are applied
+- one extra non-language playlist, `Instrumental Songs`, collects the tracks LRCLIB flags as instrumental (lyrics status `instrumental`; `not_found` misses are not included since many of them have vocals); --skip-instrumental opts out, --instrumental-only syncs just that one
 
 Spotify credentials are read from SPOTIPY_CLIENT_ID / _SECRET / _REDIRECT_URI
 environment variables, or from a `.env` file found next to this script or in
@@ -57,6 +58,8 @@ SCOPE = (
 )
 
 PLAYLIST_PREFIX = "Lang: "
+# The one non-language playlist, matched by exact name (it has no code)
+INSTRUMENTAL_PLAYLIST_NAME = "Instrumental Songs"
 # Spotify accepts at most 100 items per playlist write request
 BATCH_SIZE = 100
 
@@ -267,6 +270,55 @@ def build_language_groups(
     }
 
 
+def build_instrumental_uris(conn: sqlite3.Connection) -> List[str]:
+    """Return URIs of tracks LRCLIB marked instrumental, ordered by added_at.
+
+    Only status 'instrumental' counts: 'not_found' just means LRCLIB had
+    no match, and plenty of those tracks have vocals.
+
+    Args:
+        conn: SQLite connection to lyrics.db.
+
+    Returns:
+        List of `spotify:track:` URIs.
+    """
+    rows = conn.execute(
+        """
+        SELECT t.track_id
+        FROM lyrics l
+        JOIN tracks t USING(track_id)
+        WHERE l.status = 'instrumental'
+        ORDER BY t.added_at
+        """
+    ).fetchall()
+    return [f"spotify:track:{track_id}" for (track_id,) in rows]
+
+
+def find_instrumental_playlist(
+    own: List[Tuple[str, str]],
+) -> Optional[Tuple[str, str]]:
+    """Return (playlist id, name) of the owned Instrumental Songs playlist.
+
+    Args:
+        own: (name, id) pairs from fetch_own_playlists().
+
+    Returns:
+        The last matching playlist (warning on duplicates), or None.
+    """
+    matches = [
+        (playlist_id, name)
+        for name, playlist_id in own
+        if name == INSTRUMENTAL_PLAYLIST_NAME
+    ]
+    if len(matches) > 1:
+        print(
+            f"Warning: multiple '{INSTRUMENTAL_PLAYLIST_NAME}' playlists; "
+            f"managing the last one listed",
+            file=sys.stderr,
+        )
+    return matches[-1] if matches else None
+
+
 def playlist_name(language: str) -> str:
     """Return the playlist name for a language code.
 
@@ -390,12 +442,13 @@ def batched(sequence: List[str]) -> List[List[str]]:
 
 def sync_playlist(
     sp: spotipy.Spotify,
-    language: str,
+    name: str,
+    source: str,
     uris: List[str],
     existing_entry: Optional[Tuple[str, str]],
     dry_run: bool,
 ) -> str:
-    """Make the language's playlist match the desired name and URI list.
+    """Make one managed playlist match the desired name and URI list.
 
     An existing playlist is renamed when its name drifted (earlier runs
     of this script named playlists without the English language name),
@@ -406,19 +459,20 @@ def sync_playlist(
 
     Args:
         sp: Authenticated Spotify client.
-        language: Language code (bucket name).
+        name: Desired playlist name, e.g. `Lang: fr (French)`.
+        source: What generated the playlist, for its description (e.g.
+            "lyrics-based language detection").
         uris: Desired `spotify:track:` URIs, ordered by added_at.
         existing_entry: (playlist id, current name) of the playlist this
-            script manages for the language, or None to create.
+            script manages for the bucket, or None to create.
         dry_run: Print the plan without writing.
 
     Returns:
         One of "created", "updated", "unchanged" (or the dry-run
         counterparts "would create", "would update", "up to date").
     """
-    name = playlist_name(language)
     description = (
-        f"Generated from lyrics-based language detection in data-curated "
+        f"Generated from {source} in data-curated "
         f"({len(uris)} tracks, updated {datetime.now(timezone.utc).date()}). "
         f"https://github.com/chicks-net/chicks-projects/issues/127"
     )
@@ -513,6 +567,20 @@ def main() -> None:
             "Still subject to the other filters."
         ),
     )
+    instrumental = parser.add_mutually_exclusive_group()
+    instrumental.add_argument(
+        "--skip-instrumental",
+        action="store_true",
+        help=f"Do not sync the '{INSTRUMENTAL_PLAYLIST_NAME}' playlist",
+    )
+    instrumental.add_argument(
+        "--instrumental-only",
+        action="store_true",
+        help=(
+            f"Sync only the '{INSTRUMENTAL_PLAYLIST_NAME}' playlist, no "
+            "language playlists"
+        ),
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -568,29 +636,39 @@ def main() -> None:
             print("Error: track_languages table missing from lyrics.db", file=sys.stderr)
             print("Run 'just detect-languages' first.", file=sys.stderr)
             sys.exit(1)
-        groups = build_language_groups(
-            conn,
-            args.min_tracks,
-            args.include_english,
-            args.include_low_confidence,
-            languages_filter,
-        )
+        groups: Dict[str, Dict[str, Any]] = {}
+        if not args.instrumental_only:
+            groups = build_language_groups(
+                conn,
+                args.min_tracks,
+                args.include_english,
+                args.include_low_confidence,
+                languages_filter,
+            )
+        instrumental_uris: List[str] = []
+        if not args.skip_instrumental:
+            instrumental_uris = build_instrumental_uris(conn)
 
-    if not groups:
+    if not groups and not instrumental_uris:
         print(
             f"No languages with at least {args.min_tracks} tracks passed the "
-            "filters - nothing to do."
+            "filters and no instrumental tracks - nothing to do."
         )
         return
 
-    print(f"Languages to sync (min {args.min_tracks} tracks):")
-    for code, group in groups.items():
-        note = ""
-        if group["excluded_low"]:
-            note = (
-                f" (+{group['excluded_low']} low-confidence excluded)"
-            )
-        print(f"  {code}: {len(group['uris'])} tracks{note}")
+    if not args.instrumental_only:
+        print(f"Languages to sync (min {args.min_tracks} tracks):")
+        for code, group in groups.items():
+            note = ""
+            if group["excluded_low"]:
+                note = (
+                    f" (+{group['excluded_low']} low-confidence excluded)"
+                )
+            print(f"  {code}: {len(group['uris'])} tracks{note}")
+        if not groups:
+            print("  (none passed the filters)")
+    if instrumental_uris:
+        print(f"{INSTRUMENTAL_PLAYLIST_NAME}: {len(instrumental_uris)} tracks")
     print()
 
     print("Authenticating with Spotify (browser consent on first run)...")
@@ -605,16 +683,36 @@ def main() -> None:
     print(f"Signed in as {me.get('display_name') or user_id}")
     print()
 
-    by_code = index_by_code(fetch_own_playlists(sp, user_id))
+    own = fetch_own_playlists(sp, user_id)
+    by_code = index_by_code(own)
+
+    # (name, description source, uris, existing playlist) per sync target
+    targets: List[Tuple[str, str, List[str], Optional[Tuple[str, str]]]] = [
+        (
+            playlist_name(code),
+            "lyrics-based language detection",
+            group["uris"],
+            by_code.get(code),
+        )
+        for code, group in groups.items()
+    ]
+    if instrumental_uris:
+        targets.append(
+            (
+                INSTRUMENTAL_PLAYLIST_NAME,
+                "LRCLIB instrumental flags",
+                instrumental_uris,
+                find_instrumental_playlist(own),
+            )
+        )
 
     print("Plan:")
     stats: Dict[str, int] = {}
     failures = 0
-    for code, group in groups.items():
-        name = playlist_name(code)
+    for name, source, uris, existing_entry in targets:
         try:
             outcome = sync_playlist(
-                sp, code, group["uris"], by_code.get(code), args.dry_run
+                sp, name, source, uris, existing_entry, args.dry_run
             )
         except (SpotifyException, requests.RequestException) as e:
             # spotipy raises SpotifyException for HTTP failures, but
@@ -636,7 +734,7 @@ def main() -> None:
     stale = sorted(
         current_name
         for lang_code, (_, current_name) in by_code.items()
-        if lang_code not in groups
+        if lang_code not in groups and not args.instrumental_only
     )
     if stale:
         print()
@@ -651,7 +749,7 @@ def main() -> None:
     print(f"Result: {summary or 'nothing'}")
     if failures:
         print(
-            f"{failures} language(s) failed - re-run to retry; Spotify "
+            f"{failures} playlist(s) failed - re-run to retry; Spotify "
             "rate limits reset quickly"
         )
         sys.exit(1)
