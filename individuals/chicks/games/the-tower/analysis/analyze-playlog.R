@@ -595,8 +595,9 @@ if (nrow(tournament_df) > 0) {
   tournament_leagues <- c("8" = "Platinum", "11" = "Champion <= 2025", "12" = "Champion", "17" = "Legend", "23" = "Mythic")
   tournament_label <- function(tier) {
     league <- tournament_leagues[as.character(tier)]
-    ifelse(is.na(league), sprintf("T-%d", as.integer(tier)),
-           sprintf("T-%d %s", as.integer(tier), league))
+    ifelse(is.na(league),
+      sprintf("T-%d", as.integer(tier)),
+      sprintf("T-%d %s", as.integer(tier), league))
   }
 
   tournament_df$Tier_Label <- tournament_label(tournament_df$Tournament_Tier)
