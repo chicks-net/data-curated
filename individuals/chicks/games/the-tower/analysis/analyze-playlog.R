@@ -592,7 +592,7 @@ if (nrow(tournament_df) > 0) {
   cat("\n")
   
   # Tournament tiers map to named leagues; unknown tiers keep the bare label.
-  tournament_leagues <- c("8" = "Platinum", "12" = "Champion", "17" = "Legend", "23" = "Mythic")
+  tournament_leagues <- c("8" = "Platinum", "11" = "Champion <= 2025", "12" = "Champion", "17" = "Legend", "23" = "Mythic")
   tournament_label <- function(tier) {
     league <- tournament_leagues[as.character(tier)]
     ifelse(is.na(league), sprintf("T-%d", as.integer(tier)),

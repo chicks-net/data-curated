@@ -271,12 +271,15 @@ them:
   | Tier | League |
   | ---: | ------ |
   | `-8` | Platinum |
+  | `-11` | Champion <= 2025 |
   | `-12` | Champion |
   | `-17` | Legend |
   | `-23` | Mythic |
 
-  The tournament graph legends show both (e.g. `T-8 Platinum`); a tier
-  missing from this mapping falls back to the bare `T-n` label.
+  The Champion League moved from tier `-11` to `-12` around Dec 2025 /
+  Jan 2026, so the old one is labeled `Champion <= 2025` to keep the two
+  apart. The tournament graph legends show both (e.g. `T-8 Platinum`); a
+  tier missing from this mapping falls back to the bare `T-n` label.
 - **The stats windows shift every update.** "Recent" stats start on the
   first day of the month 4 months before the latest run, so they can
   span 5 calendar months (e.g. Jul–Nov); the tournament window uses the
