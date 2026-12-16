@@ -12,7 +12,7 @@ https://github.com/chicks-net/chicks-projects/issues/127:
 - only languages with at least --min-tracks tracks get a playlist
 - `en` is skipped by default (it is the baseline bucket, ~560 tracks); --include-english opts in
 - low-confidence detections are skipped by default (the "New Soul" -> Catalan kind of error); --include-low-confidence opts in
-- `unknown`, `instrumental` and `undetectable` never get playlists: they have no language value, so the SQL only sees non-NULL languages
+- `unknown`, `instrumental` and `undetectable` never get `Lang:` playlists: they have no language value, so the SQL only sees non-NULL languages (instrumentals get the `Instrumental Songs` playlist below instead)
 - re-runs are idempotent: existing `Lang: *` playlists are diffed against the database and only the adds/removes are applied
 - one extra non-language playlist, `Instrumental Songs`, collects the tracks LRCLIB flags as instrumental (lyrics status `instrumental`; `not_found` misses are not included since many of them have vocals); --skip-instrumental opts out, --instrumental-only syncs just that one
 
@@ -58,6 +58,13 @@ SCOPE = (
 )
 
 PLAYLIST_PREFIX = "Lang: "
+# Links appended to each playlist's description, pointing at the reason
+# the playlist exists
+LANGUAGE_PLAYLIST_LINK = "https://github.com/chicks-net/chicks-projects/issues/127"
+INSTRUMENTAL_PLAYLIST_LINK = (
+    "https://github.com/chicks-net/data-curated/tree/main/"
+    "individuals/chicks/music/spotify"
+)
 # The one non-language playlist, matched by exact name (it has no code)
 INSTRUMENTAL_PLAYLIST_NAME = "Instrumental Songs"
 # Spotify accepts at most 100 items per playlist write request
@@ -444,6 +451,7 @@ def sync_playlist(
     sp: spotipy.Spotify,
     name: str,
     source: str,
+    link: str,
     uris: List[str],
     existing_entry: Optional[Tuple[str, str]],
     dry_run: bool,
@@ -462,6 +470,7 @@ def sync_playlist(
         name: Desired playlist name, e.g. `Lang: fr (French)`.
         source: What generated the playlist, for its description (e.g.
             "lyrics-based language detection").
+        link: URL appended to the description explaining the playlist.
         uris: Desired `spotify:track:` URIs, ordered by added_at.
         existing_entry: (playlist id, current name) of the playlist this
             script manages for the bucket, or None to create.
@@ -474,7 +483,7 @@ def sync_playlist(
     description = (
         f"Generated from {source} in data-curated "
         f"({len(uris)} tracks, updated {datetime.now(timezone.utc).date()}). "
-        f"https://github.com/chicks-net/chicks-projects/issues/127"
+        f"{link}"
     )
 
     if existing_entry is None:
@@ -686,11 +695,15 @@ def main() -> None:
     own = fetch_own_playlists(sp, user_id)
     by_code = index_by_code(own)
 
-    # (name, description source, uris, existing playlist) per sync target
-    targets: List[Tuple[str, str, List[str], Optional[Tuple[str, str]]]] = [
+    # (name, description source, description link, uris, existing
+    # playlist) per sync target
+    targets: List[
+        Tuple[str, str, str, List[str], Optional[Tuple[str, str]]]
+    ] = [
         (
             playlist_name(code),
             "lyrics-based language detection",
+            LANGUAGE_PLAYLIST_LINK,
             group["uris"],
             by_code.get(code),
         )
@@ -701,6 +714,7 @@ def main() -> None:
             (
                 INSTRUMENTAL_PLAYLIST_NAME,
                 "LRCLIB instrumental flags",
+                INSTRUMENTAL_PLAYLIST_LINK,
                 instrumental_uris,
                 find_instrumental_playlist(own),
             )
@@ -709,10 +723,10 @@ def main() -> None:
     print("Plan:")
     stats: Dict[str, int] = {}
     failures = 0
-    for name, source, uris, existing_entry in targets:
+    for name, source, link, uris, existing_entry in targets:
         try:
             outcome = sync_playlist(
-                sp, name, source, uris, existing_entry, args.dry_run
+                sp, name, source, link, uris, existing_entry, args.dry_run
             )
         except (SpotifyException, requests.RequestException) as e:
             # spotipy raises SpotifyException for HTTP failures, but
