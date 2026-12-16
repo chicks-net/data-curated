@@ -83,6 +83,15 @@ guidance in
   bucket (~560 tracks, the baseline) and the low-confidence detections
   (skipped by default)
 - `--languages fr,pt` - restrict to specific languages
+- `--instrumental-only` / `--skip-instrumental` - sync just the
+  `Instrumental Songs` playlist, or leave it out (see below)
+
+The same run also syncs one non-language playlist, `Instrumental Songs`,
+from every track LRCLIB flags as instrumental (lyrics status
+`instrumental`). The `not_found` tracks stay out on purpose: a miss only
+means LRCLIB didn't have the song, and plenty of those have vocals. It is
+managed the same way as the `Lang:` playlists (found by its exact name,
+diffed on each run).
 
 Sync notes: the `Lang:` playlists are fully script-managed — anything
 added to one by hand (a track, an episode) is removed on the next run.
@@ -103,8 +112,9 @@ first run opens a browser for Spotify consent; the token is cached in
 The Spotify app is a personal Development Mode app, so it targets the
 February 2026 Web API (spotipy ≥ 2.26: `/playlists/{id}/items` and
 `POST /me/playlists`) and only works while the app owner's Spotify
-Premium subscription is active. `unknown`, `instrumental` and
-`undetectable` never get playlists — they are not languages.
+Premium subscription is active. `unknown` and `undetectable` never get
+playlists — they are not languages, and `instrumental` gets the
+`Instrumental Songs` playlist instead of a `Lang:` one.
 
 ### Collapsing the sidebar: a one-time folder
 

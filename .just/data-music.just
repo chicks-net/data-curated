@@ -172,6 +172,7 @@ language-breakdown:
 # Examples: just language-playlists --dry-run
 #           just language-playlists --include-low-confidence
 #           just language-playlists --languages fr,pt --dry-run
+#           just language-playlists --instrumental-only
 [working-directory("individuals/chicks/music/spotify")]
 [group('music')]
 language-playlists *args:
