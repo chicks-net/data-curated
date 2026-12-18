@@ -668,8 +668,22 @@ if (nrow(tournament_df) > 0) {
   
   ggsave("tournament-coins.png", p7, width = 12, height = 6, dpi = 300)
   
+  # v29 gave every Gold-and-up tournament run unlimited Intro Sprint Mastery
+  # starting with the Tuesday 2026-09-01 tournament (Tech Tree Games v29
+  # patch notes, Aug 25 2026), which cut tournament run times sharply.
+  intro_sprint_date <- as.Date("2026-09-01")
+  max_daily_hours <- tournament_daily_by_tier %>%
+    group_by(Date) %>%
+    summarise(hours = sum(total_time, na.rm = TRUE) / 60, .groups = "drop") %>%
+    pull(hours) %>%
+    max(na.rm = TRUE)
+
   p8 <- ggplot(tournament_daily_by_tier, aes(x = Date, y = total_time / 60, fill = Tier_Factor)) +
     geom_col(position = "stack", alpha = 0.8) +
+    geom_vline(xintercept = intro_sprint_date, linetype = "dashed", color = "darkgreen", alpha = 0.6) +
+    annotate("text", x = intro_sprint_date, y = max_daily_hours * 0.95,
+              label = "uncapped Intro Sprint in tournaments (v29)", angle = 90, hjust = 1, vjust = -0.3,
+              size = 3, color = "darkgreen", alpha = 0.7) +
     geom_smooth(aes(group = Tier_Factor, color = Tier_Factor), method = "loess", se = FALSE, linewidth = 1) +
     scale_fill_manual(name = "Tournament", values = tournament_colors, drop = FALSE) +
     scale_color_manual(name = "Tournament", values = tournament_colors, drop = FALSE) +
