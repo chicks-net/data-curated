@@ -13,11 +13,13 @@ import asyncio
 import contextlib
 import importlib.util
 import io
+import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SCRIPT_PATH = Path(__file__).parent / "fetch-switchbot.py"
 _spec = importlib.util.spec_from_file_location("fetch_switchbot", _SCRIPT_PATH)
@@ -405,28 +407,45 @@ class CloudWindowTest(unittest.TestCase):
 class FakeCloud:
     """Stands in for the cloud's history endpoint.
 
-    It holds one reading a minute from first_ms to last_ms and answers a
+    It holds one reading a minute from first_ms to last_ms, except
+    inside `absent`, a (start, end) interval with none, and answers a
     request the way the server does: everything from about a day before
     `start` up to shortly before `end`."""
 
-    def __init__(self, first_ms, last_ms):
+    def __init__(self, first_ms, last_ms, absent=None):
         self.first_ms = first_ms
         self.last_ms = last_ms
+        self.absent = absent
         self.reads = 0
+        self.last_request = None
+
+    def holds(self, ts):
+        return not (self.absent and self.absent[0] <= ts < self.absent[1])
 
     def read(self, start, end):
         self.reads += 1
+        self.last_request = (start, end)
         low = max(start - fs.CLOUD_OVERLAP_MS, self.first_ms)
         high = min(end - MINUTE, self.last_ms)
-        return [
-            fs.CloudReading(ts, 20.0, 40, None) for ts in range(low, high + 1, MINUTE)
-        ]
+        points = range(low, high + 1, MINUTE)
+        if self.absent:
+            points = [ts for ts in points if self.holds(ts)]
+        return [fs.CloudReading(ts, 20.0, 40, None) for ts in points]
 
     def deliverable(self, end_ms):
         """How many readings a request ending at end_ms can return."""
-        return max(
-            0, (min(self.last_ms, end_ms - MINUTE) - self.first_ms) // MINUTE + 1
-        )
+        last = min(self.last_ms, end_ms - MINUTE)
+        count = max(0, (last - self.first_ms) // MINUTE + 1)
+        if self.absent and count:
+            # Subtract the readings inside `absent`.
+            start = max(self.absent[0], self.first_ms)
+            stop = min(self.absent[1], last + MINUTE)
+            if start < stop:
+                first_missing = start - (start - self.first_ms) % MINUTE
+                last_missing = stop - MINUTE - (stop - MINUTE - self.first_ms) % MINUTE
+                if last_missing >= first_missing:
+                    count -= (last_missing - first_missing) // MINUTE + 1
+        return count
 
 
 class DownloadCloudTest(unittest.TestCase):
@@ -465,7 +484,12 @@ class DownloadCloudTest(unittest.TestCase):
             self.stored(), (cloud.deliverable(self.NOW), cloud.first_ms, cloud.last_ms)
         )
         self.assertTrue(fs.cloud_backfill_complete(self.conn, self.MAC))
-        self.assertEqual(cloud.reads, 5)  # four months of data, then an empty window
+        # Four windows hold data. The empty ones after them don't count
+        # as the end of the record until one reaches back further than
+        # the cloud keeps readings.
+        self.assertGreater(cloud.reads, 4)
+        reach = cloud.last_request[0] - fs.CLOUD_OVERLAP_MS
+        self.assertLessEqual(reach, self.NOW - fs.CLOUD_MIN_REACH_MS)
 
     def test_lookback_limit_is_exact_and_holds_on_later_runs(self):
         cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
@@ -503,6 +527,40 @@ class DownloadCloudTest(unittest.TestCase):
         self.download(cloud)
         self.assertEqual(self.download(cloud), 0)
 
+    def test_a_device_offline_for_months_is_backfilled_past_the_gap(self):
+        offline = (self.NOW - 200 * DAY, self.NOW - 150 * DAY)  # 50 days, no readings
+        cloud = FakeCloud(self.NOW - 300 * DAY, self.NOW - 3_600_000, absent=offline)
+        self.assertEqual(self.download(cloud), cloud.deliverable(self.NOW))
+        self.assertEqual(self.stored()[0], cloud.deliverable(self.NOW))
+        self.assertTrue(fs.cloud_backfill_complete(self.conn, self.MAC))
+
+    def test_a_limit_ending_in_a_gap_is_not_mistaken_for_the_clouds_start(self):
+        floor = self.NOW - 60 * DAY
+        # No readings for five days around where the limit lands.
+        cloud = FakeCloud(
+            self.NOW - 100 * DAY,
+            self.NOW - 3_600_000,
+            absent=(floor - DAY, floor + 4 * DAY),
+        )
+        self.download(cloud, lookback_ms=60 * DAY)
+        self.assertGreater(
+            self.stored()[1], floor + 3 * DAY
+        )  # the oldest is after the gap
+        self.assertFalse(fs.cloud_backfill_complete(self.conn, self.MAC))
+
+        # Soon after, the same limit asks for a window that only repeats
+        # stored readings. That must not count as the record's end.
+        later = self.NOW + 3_600_000
+        fs.download_cloud(
+            self.conn, self.MAC, cloud.read, now_ms=later, lookback_ms=60 * DAY
+        )
+        self.assertFalse(fs.cloud_backfill_complete(self.conn, self.MAC))
+
+        # So raising the limit later still gets the older readings.
+        fs.download_cloud(self.conn, self.MAC, cloud.read, now_ms=later)
+        self.assertEqual(self.stored()[0], cloud.deliverable(later))
+        self.assertTrue(fs.cloud_backfill_complete(self.conn, self.MAC))
+
 
 class EnvFileTest(unittest.TestCase):
     def test_only_switchbot_keys_are_read(self):
@@ -526,6 +584,330 @@ class EnvFileTest(unittest.TestCase):
                 "SWITCHBOT_TOKEN": "abc",
             },
         )
+
+
+class EnvFileLocationTest(unittest.TestCase):
+    """Where the account login is looked for, and what wins."""
+
+    def test_search_starts_nearest_and_stops_at_the_repo_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            above = Path(folder)  # stands in for a directory above the repo
+            (above / ".env").write_text("SWITCHBOT_EMAIL=outside\n")
+            repo = above / "repo"
+            (repo / ".git").mkdir(parents=True)
+            script = repo / "a" / "b"
+            script.mkdir(parents=True)
+            self.assertIsNone(fs.find_env_file((script,)))  # not outside the repo
+            (repo / ".env").write_text("SWITCHBOT_EMAIL=repo-root\n")
+            self.assertEqual(fs.find_env_file((script,)), (repo / ".env").resolve())
+            (script / ".env").write_text("SWITCHBOT_EMAIL=next-to-script\n")
+            self.assertEqual(fs.find_env_file((script,)), (script / ".env").resolve())
+
+    def test_environment_wins_over_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ".env"
+            path.write_text(
+                "SWITCHBOT_EMAIL=file@example.com\nSWITCHBOT_PASSWORD=from-file\n"
+            )
+            with (
+                mock.patch.object(fs, "find_env_file", return_value=path),
+                mock.patch.dict(
+                    os.environ, {"SWITCHBOT_EMAIL": "env@example.com"}, clear=False
+                ),
+            ):
+                # The environment's email, the file's password.
+                self.assertEqual(
+                    fs.cloud_credentials(), ("env@example.com", "from-file")
+                )
+
+    def test_both_from_the_file_when_the_environment_has_neither(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(fs, "find_env_file") as find,
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            path = Path(folder) / ".env"
+            path.write_text("SWITCHBOT_EMAIL=file@example.com\nSWITCHBOT_PASSWORD=p\n")
+            find.return_value = path
+            self.assertEqual(fs.cloud_credentials(), ("file@example.com", "p"))
+
+    def test_none_when_only_the_email_is_known(self):
+        with (
+            mock.patch.object(fs, "find_env_file", return_value=None),
+            mock.patch.dict(os.environ, {"SWITCHBOT_EMAIL": "a@b.c"}, clear=True),
+        ):
+            self.assertIsNone(fs.cloud_credentials())
+
+
+class CloudErrorTest(unittest.TestCase):
+    def test_unexpected_reply_shape_fails_the_device_not_the_run(self):
+        reply = {
+            "resultCode": 100,
+            # A temperature point with a humidity partner but no timestamp.
+            "data": {
+                "temperature": [{"info": 20.5}],
+                "humidity": [{"timestamp": 1797476169532, "info": 40}],
+            },
+        }
+        with (
+            mock.patch.object(fs, "cloud_post", return_value=reply),
+            self.assertRaises(fs.CloudError),
+        ):
+            fs.cloud_readings(
+                "https://example.invalid",
+                "t",
+                mac="AA:BB",
+                device_type="WoMeterPlus",
+                start=0,
+                end=1,
+            )
+
+    def test_refused_reply_is_a_cloud_error(self):
+        reply = {"resultCode": 500, "message": "Internal server error"}
+        with (
+            mock.patch.object(fs, "cloud_post", return_value=reply),
+            self.assertRaises(fs.CloudError),
+        ):
+            fs.cloud_readings(
+                "https://example.invalid",
+                "t",
+                mac="AA:BB",
+                device_type="WoHub2",
+                start=0,
+                end=1,
+            )
+
+    def test_request_contents(self):
+        replies = iter(
+            [
+                {"resultCode": 100, "data": CLOUD_REPLY_DATA},
+                {
+                    "resultCode": 100,
+                    "data": {
+                        key: [{"timestamp": 1797476169532, "info": value}]
+                        for key, value in (
+                            ("temperature", 20.4),
+                            ("humidity", 47),
+                            ("light", 4),
+                        )
+                    },
+                },
+            ]
+        )
+        with mock.patch.object(
+            fs, "cloud_post", side_effect=lambda *a, **k: next(replies)
+        ) as post:
+            meter = fs.cloud_readings(
+                "https://example.invalid",
+                "t",
+                mac="aa:bb:cc:dd:ee:ff",
+                device_type="WoMeterPlus",
+                start=10,
+                end=20,
+            )
+            hub = fs.cloud_readings(
+                "https://example.invalid",
+                "t",
+                mac="AA:BB:CC:DD:EE:FF",
+                device_type="WoHub2",
+                start=10,
+                end=20,
+            )
+        self.assertEqual([r.light_level for r in meter], [None, None])
+        self.assertEqual([r.light_level for r in hub], [4])
+        self.assertEqual(
+            post.call_args_list[0].args[1],
+            {
+                "deviceID": "AABBCCDDEEFF",
+                "deviceType": "WoMeterPlus",
+                "dataMetricsTypes": ["temperature", "humidity"],
+                "start": 10,
+                "end": 20,
+            },
+        )
+        self.assertEqual(
+            post.call_args_list[1].args[1]["dataMetricsTypes"],
+            ["temperature", "humidity", "light"],
+        )
+
+    def test_login_uses_the_account_api_and_the_users_region(self):
+        replies = iter(
+            [
+                {"statusCode": 100, "body": {"access_token": "token-123"}},
+                {"statusCode": 100, "body": {"botRegion": "jp"}},
+            ]
+        )
+        with mock.patch.object(
+            fs, "cloud_post", side_effect=lambda *a, **k: next(replies)
+        ) as post:
+            base, token = fs.cloud_session("me@example.com", "secret")
+        self.assertEqual(
+            (base, token), ("https://wonderlabs.jp.api.switchbot.net", "token-123")
+        )
+        login = post.call_args_list[0]
+        self.assertEqual(login.args[0], f"{fs.ACCOUNT_API}/account/api/v1/user/login")
+        self.assertEqual(
+            login.args[1],
+            {
+                "clientId": fs.APP_CLIENT_ID,
+                "username": "me@example.com",
+                "password": "secret",
+                "grantType": "password",
+                "verifyCode": "",
+            },
+        )
+        self.assertEqual(len(login.args), 2)  # the login itself carries no token
+        self.assertEqual(
+            post.call_args_list[1].args[0],
+            f"{fs.ACCOUNT_API}/account/api/v1/user/userinfo",
+        )
+        self.assertEqual(
+            post.call_args_list[1].args[2], "token-123"
+        )  # bare, no "Bearer"
+
+    def test_refused_login_is_a_cloud_error(self):
+        with (
+            mock.patch.object(fs, "cloud_post", return_value={"statusCode": 401}),
+            self.assertRaises(fs.CloudError),
+        ):
+            fs.cloud_session("me@example.com", "wrong")
+
+    def test_http_and_network_failures_name_the_host_only(self):
+        for failure in (
+            fs.urllib.error.HTTPError("url", 500, "boom", {}, None),
+            fs.urllib.error.URLError("offline"),
+        ):
+            with (
+                mock.patch.object(fs.urllib.request, "urlopen", side_effect=failure),
+                self.assertRaises(fs.CloudError) as caught,
+            ):
+                fs.cloud_post(
+                    "https://example.invalid/wonder/x",
+                    {"password": "secret"},
+                    "token",
+                )
+            self.assertNotIn("secret", str(caught.exception))
+            self.assertNotIn("token", str(caught.exception))
+            self.assertIn("example.invalid", str(caught.exception))
+
+
+class FetchCloudTest(unittest.TestCase):
+    """The per-device driver around download_cloud."""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript(fs.SCHEMA)
+        now = "2026-12-18T00:00:00Z"
+        fs.upsert_device(self.conn, fs.parse_advert(HUB2_SVC, HUB2_MFR), now)
+        fs.upsert_device(
+            self.conn, fs.parse_advert(METER_PLUS_SVC, METER_PLUS_MFR), now
+        )
+        self.pause = fs.CLOUD_PAUSE
+        fs.CLOUD_PAUSE = 0
+
+    def tearDown(self):
+        fs.CLOUD_PAUSE = self.pause
+        self.conn.close()
+
+    def notes(self):
+        return [
+            row[0]
+            for row in self.conn.execute("SELECT notes FROM fetch_history ORDER BY id")
+        ]
+
+    def test_a_missing_login_is_logged_for_each_device(self):
+        out = io.StringIO()
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=None),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(fs.fetch_cloud(self.conn, None, None), 2)
+        self.assertEqual(self.notes(), ["cloud: account login not configured"] * 2)
+
+    def test_cloud_failures_are_logged_and_the_other_devices_continue(self):
+        def readings(base, token, mac, device_type, start, end):
+            if device_type == "WoMeterPlus":
+                raise fs.CloudError("HTTP 500 from example.invalid")
+            return []
+
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+            mock.patch.object(
+                fs, "cloud_session", return_value=("https://example.invalid", "t")
+            ),
+            mock.patch.object(fs, "cloud_readings", side_effect=readings),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(fs.fetch_cloud(self.conn, None, None), 1)
+        # The Hub 2 sorts first and succeeded with nothing new; the Meter Plus failed.
+        self.assertEqual(
+            self.notes(), ["cloud", "cloud: CloudError: HTTP 500 from example.invalid"]
+        )
+
+    def test_only_supported_devices_are_asked_and_a_filter_narrows_it(self):
+        # A Meter has no cloud download, so it must never be asked.
+        self.conn.execute(
+            "INSERT INTO devices (mac, model_code, model_name, first_seen, last_seen) "
+            "VALUES ('11:22:33:44:55:66', 'T', 'Meter', 'x', 'x')"
+        )
+        asked = []
+
+        def readings(base, token, mac, device_type, start, end):
+            asked.append(mac)
+            return []
+
+        def run(only):
+            asked.clear()
+            with (
+                mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+                mock.patch.object(
+                    fs, "cloud_session", return_value=("https://example.invalid", "t")
+                ),
+                mock.patch.object(fs, "cloud_readings", side_effect=readings),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(fs.fetch_cloud(self.conn, only, None), 0)
+
+        # Windows keep going back until one reaches further than the cloud
+        # keeps readings; only then does an empty reply end the search.
+        windows_before_the_end = next(
+            k
+            for k in range(1, fs.CLOUD_MAX_WINDOWS + 1)
+            if fs.CLOUD_WINDOW_MS * k + fs.CLOUD_OVERLAP_MS >= fs.CLOUD_MIN_REACH_MS
+        )
+
+        run({"EF:80:18:B5:27:C4"})
+        self.assertEqual(set(asked), {"EF:80:18:B5:27:C4"})
+        self.assertEqual(len(asked), windows_before_the_end)
+
+        run(None)
+        # The Meter Plus is already known to have nothing older, so only
+        # the Hub 2 is asked, and the Meter never is.
+        self.assertEqual(set(asked), {"DE:F7:B5:E2:7C:1C"})
+        self.assertEqual(len(asked), windows_before_the_end)
+        self.assertNotIn("11:22:33:44:55:66", asked)
+        for mac in ("DE:F7:B5:E2:7C:1C", "EF:80:18:B5:27:C4"):
+            self.assertTrue(fs.cloud_backfill_complete(self.conn, mac))
+
+
+class LargeDatabaseTest(unittest.TestCase):
+    def test_warns_before_the_database_reaches_githubs_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            small, large = Path(folder) / "small.db", Path(folder) / "large.db"
+            small.write_bytes(b"x")
+            with open(large, "wb") as f:
+                f.truncate(fs.LARGE_DB_BYTES)
+            for path in (small, large):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    fs.warn_if_large(path)
+                self.assertEqual("Warning" in err.getvalue(), path is large, path)
+            fs.warn_if_large(
+                Path(folder) / "missing.db"
+            )  # nothing to measure, no error
 
 
 if __name__ == "__main__":

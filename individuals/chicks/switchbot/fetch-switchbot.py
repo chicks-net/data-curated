@@ -97,6 +97,13 @@ DAY_MS = 86_400_000
 CLOUD_WINDOW_MS = 30 * DAY_MS  # a month, as the app asks; 90 days get refused
 CLOUD_MAX_WINDOWS = 40  # a first download stops after about 1,200 days
 CLOUD_OVERLAP_MS = DAY_MS  # how far before `start` the server returns data
+# The cloud keeps about two years. Only an empty window reaching back
+# further than this is the end of its record; a newer empty one is a gap,
+# such as a device that was offline for a while.
+CLOUD_MIN_REACH_MS = 800 * DAY_MS
+
+# GitHub refuses files over 100 MB, and the database is tracked in git.
+LARGE_DB_BYTES = 80 * 1024 * 1024
 
 CMD_LIST_SLOTS = bytes([0x57, 0x0F, 0x3A])
 CMD_SLOT_INFO = bytes([0x57, 0x0F, 0x3B])
@@ -769,11 +776,12 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def find_env_file() -> Path | None:
-    """Find a .env file: up from this script as far as the repo root, then
-    the same from the working directory."""
+def find_env_file(starts: tuple[Path, ...] | None = None) -> Path | None:
+    """Find a .env file: up from each starting directory as far as the
+    repo root. The script's directory comes first, then the working
+    directory."""
     seen: set[Path] = set()
-    for start in (SCRIPT_DIR, Path.cwd()):
+    for start in starts or (SCRIPT_DIR, Path.cwd()):
         for directory in (start.resolve(), *start.resolve().parents):
             if directory in seen:
                 break
@@ -872,7 +880,13 @@ def cloud_readings(
     data = reply.get("data", reply.get("body")) if isinstance(reply, dict) else None
     if code != 100 or not isinstance(data, dict):
         raise CloudError(f"history request was refused (resultCode {code})")
-    return parse_cloud_reply(data, "light" in metrics)
+    try:
+        return parse_cloud_reply(data, "light" in metrics)
+    except (KeyError, TypeError, ValueError) as exc:
+        # A changed reply shape is a failed device, not a failed run.
+        raise CloudError(
+            f"history reply has an unexpected shape ({type(exc).__name__})"
+        ) from None
 
 
 def download_cloud(
@@ -887,9 +901,17 @@ def download_cloud(
     `read(start_ms, end_ms)` fetches one window, which lets the tests
     stand in for the network. Windows come in two groups: new readings,
     then, unless the cloud's oldest reading is known to be stored, older
-    ones. Each group stops at the first window that stores nothing. For
-    new readings that means there are none. For older ones it means the
-    cloud's record has been reached, and that gets remembered."""
+    ones.
+
+    The group for new readings stops at the first window that stores
+    nothing: there are no new readings. For older readings a window that
+    stores nothing only counts as the end of the cloud's record when it
+    reaches back further than the cloud keeps data (CLOUD_MIN_REACH_MS).
+    A newer empty window is a gap, for example a device that was offline
+    for a month, and one cut short by the lookback limit says nothing
+    about what lies beyond the limit. Either way the loop keeps asking
+    for older windows. When the record's end is found it gets
+    remembered."""
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     newest, oldest = cloud_range(conn, mac)
     floor = now_ms - lookback_ms if lookback_ms else None
@@ -904,6 +926,8 @@ def download_cloud(
     started = time.monotonic()
     for older, window_list in groups:
         for start, end in window_list:
+            if windows:
+                time.sleep(CLOUD_PAUSE)
             stored = insert_cloud_history(conn, mac, read(start, end))
             conn.commit()
             added += stored
@@ -915,11 +939,16 @@ def download_cloud(
                     end="",
                     flush=True,
                 )
-            if stored == 0:
-                if older:
-                    mark_cloud_backfill_complete(conn, mac)
+            if stored:
+                continue
+            if not older:
                 break
-            time.sleep(CLOUD_PAUSE)
+            reach = start - CLOUD_OVERLAP_MS
+            past_record = reach <= now_ms - CLOUD_MIN_REACH_MS
+            cut_by_limit = floor is not None and reach <= floor
+            if past_record and not cut_by_limit:
+                mark_cloud_backfill_complete(conn, mac)
+                break
     if PROGRESS and windows:
         print()
     return added
@@ -950,6 +979,8 @@ def fetch_cloud(
             "from the environment or a .env file. See README.md.",
             file=sys.stderr,
         )
+        for mac, _ in wanted:
+            record_fetch(conn, mac, 0, False, "cloud: account login not configured")
         return len(wanted)
     base, token = cloud_session(*credentials)
     print(f"Downloading cloud history for {len(wanted)} device(s)...")
@@ -970,6 +1001,23 @@ def fetch_cloud(
             record_fetch(conn, mac, 0, False, f"cloud: {type(exc).__name__}: {exc}")
             print(f"  {mac} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
     return failures
+
+
+def warn_if_large(db: Path) -> None:
+    """Say when the database is close to GitHub's limit for a file.
+
+    The database is tracked in git, and a full cloud history can take it
+    past 100 MB, which GitHub refuses."""
+    try:
+        size = db.stat().st_size
+    except OSError:
+        return
+    if size >= LARGE_DB_BYTES:
+        print(
+            f"Warning: {db.name} is {size / 1e6:.0f} MB. GitHub refuses files over "
+            "100 MB, so keep it out of the repository past that point.",
+            file=sys.stderr,
+        )
 
 
 async def run(args) -> int:
@@ -1048,6 +1096,7 @@ async def run(args) -> int:
         except CloudError as exc:
             failures += 1
             print(f"Cloud history failed: {exc}", file=sys.stderr)
+        warn_if_large(args.db)
     return 1 if failures else 0
 
 

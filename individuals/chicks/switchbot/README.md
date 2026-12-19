@@ -124,18 +124,23 @@ What to expect:
   has. A later run with a larger number continues from where the
   earlier one stopped.
 - **How it asks.** The server refuses requests longer than about two
-  months, so the script asks for a month at a time and stops at the
-  first reply that adds nothing it doesn't have. Later runs ask only for
-  the time since the newest stored reading.
+  months, so the script asks for a month at a time. It keeps going until
+  a reply comes back empty from further back than the cloud keeps
+  readings. An empty stretch newer than that is treated as a gap, for
+  example a device that was offline for a while, and the script asks
+  further back. Later runs ask only for the time since the newest stored
+  reading.
 - **Database size.** Cloud readings take about 60 MB of database per
   device per year. Two years for one Hub 2 came to 124 MB. The database
   is tracked in git, and GitHub refuses files over 100 MB, so keep
   `--cloud-days` modest unless you mean to keep a large database out of
-  the repository.
+  the repository. The script warns when the database passes 80 MB.
 
-The cloud history comes from the phone app's own, undocumented API.
-SwitchBot could change it without notice. The script would then fail
-and say why, rather than store wrong data.
+The cloud history comes from the phone app's own, undocumented API. It
+serves the same account's own data, but SwitchBot doesn't offer it for
+other programs, so its terms may not allow this use, and SwitchBot could
+change the API without notice. The script would then fail for that
+device and say why, rather than store wrong data.
 
 ## Database
 
