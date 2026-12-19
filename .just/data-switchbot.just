@@ -27,6 +27,16 @@ switchbot-test:
     # The script needs Python 3.11+ (datetime.UTC); let uv pick one
     uv run --no-project --python '>=3.11' python -m unittest test_fetch_switchbot
 
+# Graph temperature and humidity per sensor over time (requires R)
+[working-directory("individuals/chicks/switchbot/switchbot-analysis")]
+[group('switchbot')]
+analyze-switchbot:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _require_command Rscript "Install R:\n  https://cloud.r-project.org/"
+    echo "{{GREEN}}Analyzing SwitchBot temperature and humidity...{{NORMAL}}"
+    Rscript analyze-switchbot.R
+
 # View SwitchBot database in Datasette
 [group('switchbot')]
 switchbot-db:
