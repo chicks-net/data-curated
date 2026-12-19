@@ -137,6 +137,7 @@ imports modules from `.just/` directory:
 ### SwitchBot commands
 
 - `just fetch-switchbot [args]` - Scan for SwitchBot sensors over Bluetooth, record live advert readings, download new on-device history (Meter/Meter Plus/Outdoor Meter) into switchbot.db, and with `--cloud` also download history from SwitchBot's cloud (Hub 2/Meter Plus; needs the account login in `.env`; defaults to 90 days, `--cloud-days N` changes that) (`--dry-run`, `--no-history`, `--device MAC`, `--max-requests N`)
+- `just analyze-switchbot` - Graph daily temperature and humidity per sensor, plus an hour-of-day temperature heatmap (requires R; cloud history wins over on-device history for the same day)
 - `just switchbot-status` - Show devices, on-device and cloud history ranges, and latest readings
 - `just switchbot-test` - Run the switchbot unit tests (no Bluetooth needed)
 - `just switchbot-db` - Open switchbot.db in Datasette browser
@@ -402,6 +403,10 @@ The repository contains R scripts for statistical analysis and visualization.
   - Run with: `just analyze-pdf-pages`
   - Uses `pdfs.db` (page counts populated by `just count-pdf-pages`)
   - Generates 2 visualizations: pages per month and cumulative pages over time
+- `individuals/chicks/switchbot/switchbot-analysis/analyze-switchbot.R` - Analyzes SwitchBot temperature and humidity
+  - Run with: `just analyze-switchbot`
+  - Uses `switchbot.db` (populated by `just fetch-switchbot`); per sensor and day, prefers `cloud_history` and falls back to the on-device `history`
+  - Generates 3 visualizations: daily temperature, daily humidity, and an hour-of-day temperature heatmap
 - `individuals/chicks/github/contributions-analysis/analyze-contributions.R` - Analyzes GitHub contribution trends
   - Run with: `just analyze-contributions`
   - Uses `contributions.db` (populated by `just fetch-contributions`)

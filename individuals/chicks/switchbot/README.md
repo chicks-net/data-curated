@@ -209,10 +209,30 @@ running (`systemctl status bluetooth`) and a user allowed to use it,
 which is usually the default on desktop distros. On a headless box, try
 `bluetoothctl power on` first.
 
+## Analysis
+
+`just analyze-switchbot` runs `switchbot-analysis/analyze-switchbot.R`
+(needs R; `just install-r-deps` installs the packages). It prints a
+summary per sensor, each sensor's hottest and coldest readings, and its
+warmest and coolest hour of the day, then writes three graphs into
+`switchbot-analysis/`:
+
+- `temperature-daily.png`: daily mean temperature per sensor in °F
+  (°C on the right axis), with the day's low and high shaded.
+- `humidity-daily.png`: the same for relative humidity.
+- `temperature-heatmap.png`: hourly mean temperature by date and hour
+  of day, one panel per sensor.
+
+For each sensor and day, the script uses the cloud readings when there
+are any and falls back to the on-device history otherwise, so the two
+sources never double up. Days and hours are in the machine's local time
+zone. Sensors are labelled by model and the last two bytes of the MAC,
+since the database stores no room names. The graphs and what they show
+are in [switchbot-analysis/README.md](switchbot-analysis/README.md).
+
 ## Ideas for later
 
 - An importer for the app's CSV export, for readings older than the
   cloud's two years.
-- An R script graphing temperature and humidity per sensor.
 - Running `just fetch-switchbot --cloud` on a schedule to keep the
   cloud history current.
