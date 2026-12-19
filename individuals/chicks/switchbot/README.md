@@ -134,7 +134,8 @@ What to expect:
   device per year. Two years for one Hub 2 came to 124 MB. The database
   is tracked in git, and GitHub refuses files over 100 MB, so keep
   `--cloud-days` modest unless you mean to keep a large database out of
-  the repository. The script warns when the database passes 80 MB.
+  the repository. The script warns when the database is past 80 MB,
+  before and after the download.
 
 The cloud history comes from the phone app's own, undocumented API. It
 serves the same account's own data, but SwitchBot doesn't offer it for

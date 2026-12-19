@@ -527,6 +527,19 @@ class DownloadCloudTest(unittest.TestCase):
         self.download(cloud)
         self.assertEqual(self.download(cloud), 0)
 
+    def test_a_run_after_several_days_gets_all_the_new_readings(self):
+        # The last run stored readings that end four days ago.
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 4 * DAY)
+        before = self.download(cloud)
+        self.assertEqual(before, cloud.deliverable(self.NOW))
+        # Since then the cloud has collected three days more, but, as
+        # ever, nothing from the last hour.
+        cloud.last_ms = self.NOW - 3_600_000
+        cloud.reads = 0
+        self.assertEqual(self.download(cloud), cloud.deliverable(self.NOW) - before)
+        self.assertEqual(cloud.reads, 1)
+        self.assertEqual(self.stored()[0], cloud.deliverable(self.NOW))
+
     def test_a_device_offline_for_months_is_backfilled_past_the_gap(self):
         offline = (self.NOW - 200 * DAY, self.NOW - 150 * DAY)  # 50 days, no readings
         cloud = FakeCloud(self.NOW - 300 * DAY, self.NOW - 3_600_000, absent=offline)
@@ -637,6 +650,28 @@ class EnvFileLocationTest(unittest.TestCase):
             mock.patch.dict(os.environ, {"SWITCHBOT_EMAIL": "a@b.c"}, clear=True),
         ):
             self.assertIsNone(fs.cloud_credentials())
+
+    def test_the_working_directory_is_not_searched(self):
+        # A .env belonging to whatever directory the script is run from
+        # must not supply the account login.
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "repo" / "sub"
+            script.mkdir(parents=True)
+            (script.parent / ".git").mkdir()
+            elsewhere = Path(folder) / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / ".env").write_text("SWITCHBOT_EMAIL=stray\n")
+            cwd = os.getcwd()
+            try:
+                os.chdir(elsewhere)
+                with mock.patch.object(fs, "SCRIPT_DIR", script):
+                    self.assertIsNone(fs.find_env_file())
+                    (script.parent / ".env").write_text("SWITCHBOT_EMAIL=repo-root\n")
+                    self.assertEqual(
+                        fs.find_env_file(), (script.parent / ".env").resolve()
+                    )
+            finally:
+                os.chdir(cwd)
 
 
 class CloudErrorTest(unittest.TestCase):
@@ -892,22 +927,69 @@ class FetchCloudTest(unittest.TestCase):
         for mac in ("DE:F7:B5:E2:7C:1C", "EF:80:18:B5:27:C4"):
             self.assertTrue(fs.cloud_backfill_complete(self.conn, mac))
 
+    def test_a_failed_login_is_logged_for_each_device(self):
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+            mock.patch.object(
+                fs,
+                "cloud_session",
+                side_effect=fs.CloudError("login was refused (statusCode 401)"),
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(fs.fetch_cloud(self.conn, None, None), 2)
+        self.assertEqual(
+            self.notes(),
+            ["cloud: CloudError: login was refused (statusCode 401)"] * 2,
+        )
+
+    def test_raising_the_limit_is_only_advised_when_a_limit_was_set(self):
+        out = io.StringIO()
+        only = {"DE:F7:B5:E2:7C:1C"}
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+            mock.patch.object(
+                fs, "cloud_session", return_value=("https://example.invalid", "t")
+            ),
+            mock.patch.object(fs, "cloud_readings", return_value=[]),
+            # Two windows at most, so an unlimited run is cut short
+            # before it can reach the end of an (empty) cloud.
+            mock.patch.object(fs, "CLOUD_MAX_WINDOWS", 2),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            fs.fetch_cloud(self.conn, only, None)
+            self.assertIn("older readings are still in the cloud\n", out.getvalue())
+            self.assertNotIn("raise --cloud-days", out.getvalue())
+            out.seek(0)
+            out.truncate()
+            fs.fetch_cloud(self.conn, only, 90)
+            self.assertIn(
+                "older readings are still in the cloud; raise --cloud-days to get them",
+                out.getvalue(),
+            )
+
 
 class LargeDatabaseTest(unittest.TestCase):
-    def test_warns_before_the_database_reaches_githubs_limit(self):
+    def warnings_from(self, db, **kwargs):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            fs.warn_if_large(db, **kwargs)
+        return err.getvalue()
+
+    def test_warns_before_and_after_a_download_that_adds_to_a_large_database(self):
         with tempfile.TemporaryDirectory() as folder:
             small, large = Path(folder) / "small.db", Path(folder) / "large.db"
             small.write_bytes(b"x")
             with open(large, "wb") as f:
                 f.truncate(fs.LARGE_DB_BYTES)
-            for path in (small, large):
-                err = io.StringIO()
-                with contextlib.redirect_stderr(err):
-                    fs.warn_if_large(path)
-                self.assertEqual("Warning" in err.getvalue(), path is large, path)
-            fs.warn_if_large(
-                Path(folder) / "missing.db"
-            )  # nothing to measure, no error
+            self.assertEqual(self.warnings_from(small), "")
+            self.assertIn("100 MB", self.warnings_from(large))
+            self.assertIn("already", self.warnings_from(large, before_download=True))
+            self.assertEqual(self.warnings_from(small, before_download=True), "")
+            # Nothing to measure: no warning and no error.
+            self.assertEqual(self.warnings_from(Path(folder) / "missing.db"), "")
 
 
 if __name__ == "__main__":

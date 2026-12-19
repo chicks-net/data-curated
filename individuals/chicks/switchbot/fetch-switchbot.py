@@ -525,7 +525,7 @@ def last_history_ts(conn: sqlite3.Connection, mac: str, info: SlotInfo) -> int |
 def insert_cloud_history(
     conn: sqlite3.Connection, mac: str, rows: list[CloudReading]
 ) -> int:
-    before = conn.total_changes
+    before = conn.total_changes  # rowcount isn't set reliably after executemany
     conn.executemany(
         """INSERT OR IGNORE INTO cloud_history
             (mac, ts_ms, recorded_at, temperature_c, temperature_f, humidity, light_level)
@@ -777,11 +777,14 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def find_env_file(starts: tuple[Path, ...] | None = None) -> Path | None:
-    """Find a .env file: up from each starting directory as far as the
-    repo root. The script's directory comes first, then the working
-    directory."""
+    """Find a .env file, from the script's directory up as far as the
+    repository root.
+
+    Only the script's own tree is searched. A .env found by walking up
+    from some other working directory could belong to another project
+    and would still be allowed to supply the account login."""
     seen: set[Path] = set()
-    for start in starts or (SCRIPT_DIR, Path.cwd()):
+    for start in starts or (SCRIPT_DIR,):
         for directory in (start.resolve(), *start.resolve().parents):
             if directory in seen:
                 break
@@ -982,7 +985,15 @@ def fetch_cloud(
         for mac, _ in wanted:
             record_fetch(conn, mac, 0, False, "cloud: account login not configured")
         return len(wanted)
-    base, token = cloud_session(*credentials)
+    try:
+        base, token = cloud_session(*credentials)
+    except CloudError as exc:
+        # Logged for each device, like the other failures, so that
+        # switchbot-status sees that the last fetch failed.
+        for mac, _ in wanted:
+            record_fetch(conn, mac, 0, False, f"cloud: {type(exc).__name__}: {exc}")
+        print(f"Cloud login failed: {exc}", file=sys.stderr)
+        return len(wanted)
     print(f"Downloading cloud history for {len(wanted)} device(s)...")
     lookback_ms = lookback_days * DAY_MS if lookback_days else None
     failures = 0
@@ -993,9 +1004,10 @@ def fetch_cloud(
             record_fetch(conn, mac, added, True, "cloud")
             print(f"  {mac}: {added} new readings stored")
             if not cloud_backfill_complete(conn, mac):
-                print(
-                    "    older readings are still in the cloud; raise --cloud-days to get them"
-                )
+                # Advise raising the limit only when a limit was set; with
+                # none, the built-in cap is what stopped the download.
+                advice = "; raise --cloud-days to get them" if lookback_days else ""
+                print(f"    older readings are still in the cloud{advice}")
         except CloudError as exc:  # keep going with other devices
             failures += 1
             record_fetch(conn, mac, 0, False, f"cloud: {type(exc).__name__}: {exc}")
@@ -1003,16 +1015,25 @@ def fetch_cloud(
     return failures
 
 
-def warn_if_large(db: Path) -> None:
+def warn_if_large(db: Path, before_download: bool = False) -> None:
     """Say when the database is close to GitHub's limit for a file.
 
     The database is tracked in git, and a full cloud history can take it
-    past 100 MB, which GitHub refuses."""
+    past 100 MB, which GitHub refuses. With `before_download` the warning
+    comes before the cloud download adds to an already large file."""
     try:
         size = db.stat().st_size
     except OSError:
         return
-    if size >= LARGE_DB_BYTES:
+    if size < LARGE_DB_BYTES:
+        return
+    if before_download:
+        print(
+            f"Warning: {db.name} is already {size / 1e6:.0f} MB and this run will add "
+            "to it.",
+            file=sys.stderr,
+        )
+    else:
         print(
             f"Warning: {db.name} is {size / 1e6:.0f} MB. GitHub refuses files over "
             "100 MB, so keep it out of the repository past that point.",
@@ -1091,11 +1112,8 @@ async def run(args) -> int:
             print("Dry run: not downloading from the cloud.")
         return 0
     if args.cloud:
-        try:
-            failures += fetch_cloud(conn, only, args.cloud_days)
-        except CloudError as exc:
-            failures += 1
-            print(f"Cloud history failed: {exc}", file=sys.stderr)
+        warn_if_large(args.db, before_download=True)
+        failures += fetch_cloud(conn, only, args.cloud_days)
         warn_if_large(args.db)
     return 1 if failures else 0
 
