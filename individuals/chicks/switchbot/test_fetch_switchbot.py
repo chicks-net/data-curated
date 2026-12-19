@@ -11,12 +11,14 @@ captured from a Meter Plus and a Hub 2.
 
 import asyncio
 import contextlib
+import http.client
 import importlib.util
 import io
 import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -584,8 +586,8 @@ class EnvFileTest(unittest.TestCase):
                 "SPOTIPY_CLIENT_ID=not-mine\n"
                 'SWITCHBOT_EMAIL="me@example.com"\n'
                 "SWITCHBOT_PASSWORD = 'p a s s'\n"
-                "\n"
-                "SWITCHBOT_TOKEN=abc\n",
+                "export SWITCHBOT_TOKEN=abc\n"
+                "\n",
                 encoding="utf-8",
             )
             values = fs.read_env_file(path)
@@ -811,6 +813,7 @@ class CloudErrorTest(unittest.TestCase):
         for failure in (
             fs.urllib.error.HTTPError("url", 500, "boom", {}, None),
             fs.urllib.error.URLError("offline"),
+            http.client.IncompleteRead(b"partial"),  # a connection that drops mid-reply
         ):
             with (
                 mock.patch.object(fs.urllib.request, "urlopen", side_effect=failure),
@@ -944,7 +947,44 @@ class FetchCloudTest(unittest.TestCase):
             ["cloud: CloudError: login was refused (statusCode 401)"] * 2,
         )
 
-    def test_raising_the_limit_is_only_advised_when_a_limit_was_set(self):
+    def test_the_note_names_what_stopped_the_download(self):
+        # One reading per window, at the window's start, so each run
+        # reaches further back and the note has reason to appear.
+        def one_reading(base, token, mac, device_type, start, end):
+            return [fs.CloudReading(start, 20.0, 40, None)]
+
+        out = io.StringIO()
+        only = {"DE:F7:B5:E2:7C:1C"}
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+            mock.patch.object(
+                fs, "cloud_session", return_value=("https://example.invalid", "t")
+            ),
+            mock.patch.object(fs, "cloud_readings", side_effect=one_reading),
+            # Two windows at most, so an unlimited run is cut short
+            # before it can reach the end of a cloud's record.
+            mock.patch.object(fs, "CLOUD_MAX_WINDOWS", 2),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            fs.fetch_cloud(self.conn, only, None)
+            self.assertIn(
+                "stopped at the built-in limit of about 1,200 days; the cloud may have "
+                "older readings",
+                out.getvalue(),
+            )
+            self.assertNotIn("--cloud-days", out.getvalue())
+            out.seek(0)
+            out.truncate()
+            fs.fetch_cloud(self.conn, only, 90)
+            self.assertIn(
+                "stopped at the --cloud-days limit; the cloud may have older readings",
+                out.getvalue(),
+            )
+            # The default limit doesn't bring a note about database size.
+            self.assertNotIn("MB of database", out.getvalue())
+
+    def test_a_note_gives_the_size_to_expect_for_a_large_limit(self):
         out = io.StringIO()
         only = {"DE:F7:B5:E2:7C:1C"}
         with (
@@ -953,22 +993,56 @@ class FetchCloudTest(unittest.TestCase):
                 fs, "cloud_session", return_value=("https://example.invalid", "t")
             ),
             mock.patch.object(fs, "cloud_readings", return_value=[]),
-            # Two windows at most, so an unlimited run is cut short
-            # before it can reach the end of an (empty) cloud.
-            mock.patch.object(fs, "CLOUD_MAX_WINDOWS", 2),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            fs.fetch_cloud(self.conn, only, None)
-            self.assertIn("older readings are still in the cloud\n", out.getvalue())
-            self.assertNotIn("raise --cloud-days", out.getvalue())
+            for days, expected in (
+                (400, "400 days"),
+                (0, "About 800 days"),
+            ):  # 0 = no limit
+                out.seek(0)
+                out.truncate()
+                fs.fetch_cloud(self.conn, only, days)
+                self.assertIn(
+                    f"Note: {expected} of cloud history is roughly", out.getvalue()
+                )
+                size = ((days or 800) * fs.CLOUD_MB_PER_YEAR / 365).__round__()
+                self.assertIn(f"{size} MB of database per device", out.getvalue())
+
+    def test_the_note_about_a_limit_is_only_printed_when_a_run_reaches_further(self):
+        # The cloud holds 300 days, more than the 90-day limit, so the
+        # download never reaches the record's end while the limit stands.
+        # The download works from the real clock, so does the fake.
+        now = int(time.time() * 1000)
+        cloud = FakeCloud(now - 300 * DAY, now - 3_600_000)
+        out = io.StringIO()
+
+        def run():
             out.seek(0)
             out.truncate()
-            fs.fetch_cloud(self.conn, only, 90)
-            self.assertIn(
-                "older readings are still in the cloud; raise --cloud-days to get them",
-                out.getvalue(),
-            )
+            with (
+                mock.patch.object(
+                    fs,
+                    "cloud_readings",
+                    side_effect=lambda *a: cloud.read(a[-2], a[-1]),
+                ),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                fs.fetch_cloud(self.conn, {"DE:F7:B5:E2:7C:1C"}, 90)
+
+        with (
+            mock.patch.object(fs, "cloud_credentials", return_value=("e", "p")),
+            mock.patch.object(
+                fs, "cloud_session", return_value=("https://example.invalid", "t")
+            ),
+        ):
+            run()
+            self.assertFalse(fs.cloud_backfill_complete(self.conn, "DE:F7:B5:E2:7C:1C"))
+            self.assertIn("the cloud may have older readings", out.getvalue())
+            # A later run reaches no further back and stays quiet about it.
+            run()
+            self.assertNotIn("older readings", out.getvalue())
 
 
 class LargeDatabaseTest(unittest.TestCase):

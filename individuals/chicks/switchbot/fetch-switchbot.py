@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import http.client
 import json
 import os
 import sqlite3
@@ -85,7 +86,8 @@ CLOUD_LIGHT_TYPES = {"WoHub2"}  # a hub also reports its light level
 # (see issue #722).
 ACCOUNT_API = "https://account.api.switchbot.net"
 CLOUD_API = "https://wonderlabs.{region}.api.switchbot.net"
-APP_CLIENT_ID = "5nnwmhmsa9xxskm14hd85lm9bm"  # from the app's switchbot_config.json
+APP_CLIENT_ID = "5nnwmhmsa9xxskm14hd85lm9bm"  # from the app's switchbot_config.json;
+# it's the same in every install, not a secret
 CLOUD_TIMEOUT = 60
 CLOUD_PAUSE = 0.5  # between requests, one at a time as the app does
 # Days of cloud history to download by default. The cloud holds about
@@ -101,6 +103,7 @@ CLOUD_OVERLAP_MS = DAY_MS  # how far before `start` the server returns data
 # further than this is the end of its record; a newer empty one is a gap,
 # such as a device that was offline for a while.
 CLOUD_MIN_REACH_MS = 800 * DAY_MS
+CLOUD_MB_PER_YEAR = 60  # roughly, in the database
 
 # GitHub refuses files over 100 MB, and the database is tracked in git.
 LARGE_DB_BYTES = 80 * 1024 * 1024
@@ -759,9 +762,11 @@ def read_env_file(path: Path) -> dict[str, str]:
     """Read SWITCHBOT_* values from a .env file.
 
     Only SWITCHBOT_-prefixed keys are honored, so an unrelated .env found
-    higher up can't put anything else into this process. Simple KEY=VALUE
-    lines only: blank lines and # comments are skipped, and one pair of
-    matching quotes around a value is removed."""
+    higher up can't put anything else into this process. Lines are
+    KEY=VALUE, with an optional `export` prefix. Blank lines and lines
+    starting with # are skipped, and one pair of matching quotes around a
+    value is removed. Inline comments aren't supported: a # can be part
+    of a password."""
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -769,6 +774,8 @@ def read_env_file(path: Path) -> dict[str, str]:
             continue
         key, _, value = line.partition("=")
         key, value = key.strip(), value.strip()
+        if key.startswith("export "):
+            key = key[len("export ") :].strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         if key.startswith("SWITCHBOT_"):
@@ -828,7 +835,9 @@ def cloud_post(url: str, body: dict, token: str | None = None) -> dict:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
         raise CloudError(f"HTTP {exc.code} from {host}") from None
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        # HTTPException covers a connection that drops mid-reply; it
+        # isn't an OSError.
         raise CloudError(f"can't reach {host}: {getattr(exc, 'reason', exc)}") from None
     except ValueError:
         raise CloudError(f"{host} sent something that isn't JSON") from None
@@ -996,18 +1005,38 @@ def fetch_cloud(
         return len(wanted)
     print(f"Downloading cloud history for {len(wanted)} device(s)...")
     lookback_ms = lookback_days * DAY_MS if lookback_days else None
+    if not lookback_days or lookback_days > 365:
+        days = f"{lookback_days}" if lookback_days else "About 800"
+        print(
+            f"Note: {days} days of cloud history is roughly "
+            f"{(lookback_days or 800) * CLOUD_MB_PER_YEAR / 365:.0f} MB of database per device."
+        )
     failures = 0
     for mac, device_type in wanted:
         read = functools.partial(cloud_readings, base, token, mac, device_type)
+        oldest_before = cloud_range(conn, mac)[1]
         try:
             added = download_cloud(conn, mac, read, lookback_ms=lookback_ms)
             record_fetch(conn, mac, added, True, "cloud")
             print(f"  {mac}: {added} new readings stored")
-            if not cloud_backfill_complete(conn, mac):
-                # Advise raising the limit only when a limit was set; with
-                # none, the built-in cap is what stopped the download.
-                advice = "; raise --cloud-days to get them" if lookback_days else ""
-                print(f"    older readings are still in the cloud{advice}")
+            oldest_after = cloud_range(conn, mac)[1]
+            reached_further = oldest_after is not None and (
+                oldest_before is None or oldest_after < oldest_before
+            )
+            if reached_further and not cloud_backfill_complete(conn, mac):
+                # Said when a download reaches further back than before,
+                # not on every later run. Within a limit the script can't
+                # know whether the cloud holds anything older.
+                if lookback_days:
+                    print(
+                        "    stopped at the --cloud-days limit; the cloud may have "
+                        "older readings"
+                    )
+                else:
+                    print(
+                        "    stopped at the built-in limit of about 1,200 days; the "
+                        "cloud may have older readings"
+                    )
         except CloudError as exc:  # keep going with other devices
             failures += 1
             record_fetch(conn, mac, 0, False, f"cloud: {type(exc).__name__}: {exc}")

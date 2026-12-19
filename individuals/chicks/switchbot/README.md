@@ -119,10 +119,11 @@ What to expect:
   for meters, plus light level for the Hub 2. The readings are about an
   hour behind, so the newest one turns up on a later run.
 - **How far back.** The cloud holds about two years. By default the
-  script downloads the last 90 days and then says so; `--cloud-days N`
-  asks for N days, and `--cloud-days 0` for everything the cloud still
-  has. A later run with a larger number continues from where the
-  earlier one stopped.
+  script downloads the last 90 days. When a limit stops a download, it
+  says the cloud may hold older readings; it says so when a run reaches
+  further back, not on every later run. `--cloud-days N` asks for N days,
+  and `--cloud-days 0` for everything the cloud still has. A later run
+  with a larger number continues from where the earlier one stopped.
 - **How it asks.** The server refuses requests longer than about two
   months, so the script asks for a month at a time. It keeps going until
   a reply comes back empty from further back than the cloud keeps
