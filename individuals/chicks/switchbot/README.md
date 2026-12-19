@@ -1,16 +1,16 @@
 # SwitchBot temperature and humidity
 
 Temperature and humidity readings from the SwitchBot sensors around the
-house, pulled over Bluetooth LE into `switchbot.db` for Datasette. This
-replaces the old routine of exporting a CSV from the phone app and
-AirDropping it over.
+house, pulled over Bluetooth LE and from SwitchBot's cloud into
+`switchbot.db` for Datasette. This replaces the old routine of exporting
+a CSV from the phone app and AirDropping it over.
 
 See [issue #722](https://github.com/chicks-net/data-curated/issues/722)
 for the research behind this.
 
 ## Where the data comes from
 
-`fetch-switchbot.py` uses two Bluetooth sources. Both are read-only.
+`fetch-switchbot.py` has three sources. All are read-only.
 
 - **Advertisements.** Every SwitchBot meter, and the Hub 2, broadcasts
   its current reading every few seconds. A passive scan picks those up
@@ -22,6 +22,11 @@ for the research behind this.
   Meter and Meter Plus, one a minute on the Outdoor Meter. That's the
   data the app's CSV export comes from. The script connects over GATT
   and downloads it into `history`.
+- **Cloud history** (with `--cloud`). SwitchBot's cloud holds one
+  reading a minute for every sensor linked to a hub, going back about
+  two years. That's the only history the Hub 2 has, and it reaches much
+  further back than a meter's memory does. The script downloads it
+  into `cloud_history`.
 
 The history commands aren't documented by SwitchBot. They were
 reverse-engineered from the app in
@@ -31,18 +36,23 @@ and the decoding follows
 A firmware update could break them. The script never sends the app's
 clock-set command or changes any setting.
 
-The **Hub 2 doesn't answer the history commands**, and the SwitchBot
-cloud API only returns current readings. So the Hub 2's history comes
-from collecting advertisement observations on a schedule.
+The **Hub 2 doesn't answer the history commands**, so its history comes
+from the cloud instead. The cloud history comes from the phone app's
+own API, which is also undocumented. SwitchBot's official API only
+returns current readings.
 
 ### Supported models
 
-| Model | Ad byte | Live reading | History download |
-| --- | --- | --- | --- |
-| Meter | `T` | yes | yes (unverified here) |
-| Meter Plus | `i` | yes | yes (verified) |
-| Outdoor Meter | `w` | yes | yes (unverified here) |
-| Hub 2 | `v` | yes (no battery) | no |
+| Model | Ad byte | Live reading | On-device history | Cloud history |
+| --- | --- | --- | --- | --- |
+| Meter | `T` | yes | yes (unverified here) | no |
+| Meter Plus | `i` | yes | yes (verified) | yes (verified) |
+| Outdoor Meter | `w` | yes | yes (unverified here) | no |
+| Hub 2 | `v` | yes (no battery) | no | yes (verified) |
+
+A "no" for cloud history means the script doesn't ask for that model:
+the cloud may well have its data, but the model hasn't been checked
+against a real device.
 
 ## Usage
 
@@ -52,6 +62,8 @@ just fetch-switchbot --dry-run       # scan and print what's nearby, write nothi
 just fetch-switchbot --no-history    # live readings only (quick, no connections)
 just fetch-switchbot --device EF:80:18:B5:27:C4   # only one sensor (repeatable)
 just fetch-switchbot --max-requests 10            # smoke test: a few reads per slot
+just fetch-switchbot --cloud         # also download history from SwitchBot's cloud
+just fetch-switchbot --cloud --cloud-days 365    # ...looking back up to a year
 just switchbot-status                # devices, history range, latest readings
 just switchbot-db                    # browse in Datasette
 just switchbot-test                  # unit tests, no Bluetooth needed
@@ -76,19 +88,79 @@ nothing gets lost. The script handles readings being dropped during a
 download: it re-checks the slot after each batch and re-reads anything
 whose position moved.
 
+The cloud drops its oldest readings too, after about two years. Once
+they are in `switchbot.db` they stay there, so a full download makes the
+database the long-term record.
+
+## Cloud history
+
+With `--cloud` the script also downloads each device's history from
+SwitchBot's cloud. It works for every Hub 2 and Meter Plus in the
+database, including ones that are out of Bluetooth range, and it works
+on a machine with no Bluetooth at all. The devices come from the
+database, so run a scan once first.
+
+It needs the login of the SwitchBot account the devices belong to, as
+the email address and password used in the app:
+
+```dotenv
+SWITCHBOT_EMAIL=you@example.com
+SWITCHBOT_PASSWORD=...
+```
+
+Put those in a `.env` file next to the script or at the repository root,
+or set them as environment variables. The repository ignores `.env`
+files. The login reaches the whole account, not only the readings, so
+keep it out of the repository and out of anything shared.
+
+What to expect:
+
+- **What arrives.** One reading a minute, with temperature and humidity
+  for meters, plus light level for the Hub 2. The readings are about an
+  hour behind, so the newest one turns up on a later run.
+- **How far back.** The cloud holds about two years. By default the
+  script downloads the last 90 days and then says so; `--cloud-days N`
+  asks for N days, and `--cloud-days 0` for everything the cloud still
+  has. A later run with a larger number continues from where the
+  earlier one stopped.
+- **How it asks.** The server refuses requests longer than about two
+  months, so the script asks for a month at a time and stops at the
+  first reply that adds nothing it doesn't have. Later runs ask only for
+  the time since the newest stored reading.
+- **Database size.** Cloud readings take about 60 MB of database per
+  device per year. Two years for one Hub 2 came to 124 MB. The database
+  is tracked in git, and GitHub refuses files over 100 MB, so keep
+  `--cloud-days` modest unless you mean to keep a large database out of
+  the repository.
+
+The cloud history comes from the phone app's own, undocumented API.
+SwitchBot could change it without notice. The script would then fail
+and say why, rather than store wrong data.
+
 ## Database
 
 | Table | What's in it |
 | --- | --- |
 | `devices` | One row per sensor: MAC, model, first and last seen |
-| `history` | Downloaded readings, keyed on `(mac, ts)` |
+| `history` | Readings downloaded from a meter's memory, keyed on `(mac, ts)` |
+| `cloud_history` | Readings downloaded from the cloud, keyed on `(mac, ts_ms)` |
+| `cloud_backfill` | Devices whose oldest cloud reading has been stored |
 | `observations` | Advertisement readings, keyed on `(mac, ts)`, plus battery and RSSI |
-| `fetch_history` | One row per history download attempt, with errors in `notes` |
+| `fetch_history` | One row per download attempt, with errors in `notes` |
 
 `ts` is Unix epoch seconds. `recorded_at` and `observed_at` are the same
 times in UTC ISO-8601. Temperatures are stored in both °C and °F.
 All observations from one run share the run's start time, not the
 moment each advertisement arrived during the 30-second scan.
+
+Cloud readings have their own table because their times differ from
+the meter's own log. `ts_ms` is Unix epoch milliseconds: when the cloud
+received each reading, a minute apart. `recorded_at` is the same time
+in UTC ISO-8601, to the second. `light_level` is set for the Hub 2
+and empty for meters.
+
+A download attempt from the cloud is logged in `fetch_history` with
+`cloud` in its `notes`.
 
 The readings carry no timestamps of their own. A reading's time is the
 slot's oldest timestamp plus its index times the interval. The meter's
@@ -127,8 +199,8 @@ which is usually the default on desktop distros. On a headless box, try
 
 ## Ideas for later
 
-- An importer for the app's CSV export, to backfill anything older than
-  the meter's two months and the Hub 2's cloud-only history.
+- An importer for the app's CSV export, for readings older than the
+  cloud's two years.
 - An R script graphing temperature and humidity per sensor.
-- Running `just fetch-switchbot --no-history` hourly from cron or launchd
-  to build up the Hub 2's history.
+- Running `just fetch-switchbot --cloud` on a schedule to keep the
+  cloud history current.

@@ -15,6 +15,7 @@ import importlib.util
 import io
 import sqlite3
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -297,6 +298,234 @@ class DownloadSlotTest(unittest.TestCase):
     def test_no_progress_gives_up(self):
         with self.assertRaises(fs.ProtocolError):
             self.download(FakeMeter(count=100, always_shift=True))
+
+
+# The shape of one real reply from the cloud's history endpoint (the
+# values are from a Hub 2): one list per metric, aligned by index.
+CLOUD_REPLY_DATA = {
+    "temperature": [
+        {"timestamp": 1797476169532, "info": 20.4},
+        {"timestamp": 1797476229532, "info": 20.5},
+    ],
+    "humidity": [
+        {"timestamp": 1797476169532, "info": 47},
+        {"timestamp": 1797476229532, "info": 48},
+    ],
+    "light": [
+        {"timestamp": 1797476169532, "info": 4},
+        {"timestamp": 1797476229532, "info": 5},
+    ],
+}
+
+MINUTE = 60_000
+DAY = fs.DAY_MS
+MONTH = fs.CLOUD_WINDOW_MS
+
+
+class CloudReplyTest(unittest.TestCase):
+    def test_aligned_series(self):
+        readings = fs.parse_cloud_reply(CLOUD_REPLY_DATA, with_light=True)
+        self.assertEqual(
+            [(r.ts_ms, r.temperature_c, r.humidity, r.light_level) for r in readings],
+            [
+                (1797476169532, 20.4, 47, 4),
+                (1797476229532, 20.5, 48, 5),
+            ],
+        )
+
+    def test_meter_has_no_light(self):
+        readings = fs.parse_cloud_reply(CLOUD_REPLY_DATA, with_light=False)
+        self.assertEqual([r.light_level for r in readings], [None, None])
+
+    def test_unpaired_temperature_is_dropped(self):
+        data = dict(CLOUD_REPLY_DATA, humidity=CLOUD_REPLY_DATA["humidity"][:1])
+        self.assertEqual(len(fs.parse_cloud_reply(data, False)), 1)
+
+    def test_empty(self):
+        self.assertEqual(fs.parse_cloud_reply({}, True), [])
+
+
+class CloudWindowTest(unittest.TestCase):
+    NOW = 1_800_000_000_000
+
+    def test_recent_reading_needs_one_short_window(self):
+        newest = self.NOW - 2 * 3_600_000
+        self.assertEqual(
+            list(fs.new_cloud_windows(self.NOW, newest)), [(self.NOW - DAY, self.NOW)]
+        )
+
+    def test_gap_longer_than_a_month_needs_more_windows(self):
+        newest = self.NOW - 40 * DAY
+        windows = list(fs.new_cloud_windows(self.NOW, newest))
+        self.assertEqual(
+            windows,
+            [
+                (self.NOW - MONTH, self.NOW),
+                (newest + fs.CLOUD_OVERLAP_MS, self.NOW - MONTH),
+            ],
+        )
+
+    def test_lookback_limit_also_bounds_new_readings(self):
+        newest = self.NOW - 100 * DAY
+        floor = self.NOW - 60 * DAY
+        windows = list(fs.new_cloud_windows(self.NOW, newest, floor))
+        self.assertEqual(
+            windows,
+            [
+                (self.NOW - MONTH, self.NOW),
+                (floor + fs.CLOUD_OVERLAP_MS, self.NOW - MONTH),
+            ],
+        )
+
+    def test_first_download_steps_back_a_month_at_a_time(self):
+        windows = list(fs.old_cloud_windows(self.NOW, None, None))
+        self.assertEqual(len(windows), fs.CLOUD_MAX_WINDOWS)
+        self.assertEqual(windows[0], (self.NOW - MONTH, self.NOW))
+        self.assertEqual(windows[1], (self.NOW - 2 * MONTH, self.NOW - MONTH))
+
+    def test_lookback_limit_trims_the_last_window(self):
+        windows = list(fs.old_cloud_windows(self.NOW, None, 60 * DAY))
+        self.assertEqual(
+            windows,
+            [(self.NOW - MONTH, self.NOW), (self.NOW - 59 * DAY, self.NOW - MONTH)],
+        )
+
+    def test_nothing_older_within_the_limit_is_requested(self):
+        oldest = self.NOW - 60 * DAY  # stored as far back as the limit allows
+        self.assertEqual(list(fs.old_cloud_windows(self.NOW, oldest, 60 * DAY)), [])
+
+    def test_older_windows_start_before_the_oldest_stored_reading(self):
+        oldest = self.NOW - 100 * DAY
+        first = next(fs.old_cloud_windows(self.NOW, oldest, None))
+        self.assertEqual(
+            first, (oldest + fs.CLOUD_OVERLAP_MS - MONTH, oldest + fs.CLOUD_OVERLAP_MS)
+        )
+
+
+class FakeCloud:
+    """Stands in for the cloud's history endpoint.
+
+    It holds one reading a minute from first_ms to last_ms and answers a
+    request the way the server does: everything from about a day before
+    `start` up to shortly before `end`."""
+
+    def __init__(self, first_ms, last_ms):
+        self.first_ms = first_ms
+        self.last_ms = last_ms
+        self.reads = 0
+
+    def read(self, start, end):
+        self.reads += 1
+        low = max(start - fs.CLOUD_OVERLAP_MS, self.first_ms)
+        high = min(end - MINUTE, self.last_ms)
+        return [
+            fs.CloudReading(ts, 20.0, 40, None) for ts in range(low, high + 1, MINUTE)
+        ]
+
+    def deliverable(self, end_ms):
+        """How many readings a request ending at end_ms can return."""
+        return max(
+            0, (min(self.last_ms, end_ms - MINUTE) - self.first_ms) // MINUTE + 1
+        )
+
+
+class DownloadCloudTest(unittest.TestCase):
+    NOW = 1_800_000_000_000
+    MAC = "DE:F7:B5:E2:7C:1C"
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript(fs.SCHEMA)
+        self.pause = fs.CLOUD_PAUSE
+        fs.CLOUD_PAUSE = 0
+        fs.upsert_device(
+            self.conn, fs.parse_advert(HUB2_SVC, HUB2_MFR), "2026-12-18T00:00:00Z"
+        )
+
+    def tearDown(self):
+        fs.CLOUD_PAUSE = self.pause
+        self.conn.close()
+
+    def download(self, cloud, **kwargs):
+        return fs.download_cloud(
+            self.conn, self.MAC, cloud.read, now_ms=self.NOW, **kwargs
+        )
+
+    def stored(self):
+        row = self.conn.execute(
+            "SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM cloud_history WHERE mac = ?",
+            (self.MAC,),
+        ).fetchone()
+        return row
+
+    def test_first_download_stores_everything_and_finds_the_start(self):
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
+        self.assertEqual(self.download(cloud), cloud.deliverable(self.NOW))
+        self.assertEqual(
+            self.stored(), (cloud.deliverable(self.NOW), cloud.first_ms, cloud.last_ms)
+        )
+        self.assertTrue(fs.cloud_backfill_complete(self.conn, self.MAC))
+        self.assertEqual(cloud.reads, 5)  # four months of data, then an empty window
+
+    def test_lookback_limit_is_exact_and_holds_on_later_runs(self):
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
+        self.assertLess(
+            self.download(cloud, lookback_ms=60 * DAY), cloud.deliverable(self.NOW)
+        )
+        count, oldest, _ = self.stored()
+        self.assertEqual(oldest, self.NOW - 60 * DAY)
+        self.assertFalse(fs.cloud_backfill_complete(self.conn, self.MAC))
+        # A later run with the same limit only asks about new readings.
+        cloud.reads = 0
+        self.assertEqual(self.download(cloud, lookback_ms=60 * DAY), 0)
+        self.assertEqual(cloud.reads, 1)
+        self.assertEqual(self.stored()[0], count)
+
+    def test_interrupted_download_resumes_with_the_older_readings(self):
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
+        self.download(cloud, lookback_ms=60 * DAY)
+        self.download(cloud)
+        self.assertEqual(self.stored()[0], cloud.deliverable(self.NOW))
+        self.assertTrue(fs.cloud_backfill_complete(self.conn, self.MAC))
+
+    def test_later_runs_only_ask_for_new_readings(self):
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
+        self.download(cloud)
+        cloud.last_ms += 3_600_000  # an hour of readings since the last run
+        cloud.reads = 0
+        # The fake, like the server, returns nothing from right at `end`.
+        self.assertEqual(self.download(cloud), 59)
+        self.assertEqual(cloud.reads, 1)
+        self.assertEqual(self.stored()[0], cloud.deliverable(self.NOW))
+
+    def test_nothing_new_stores_nothing(self):
+        cloud = FakeCloud(self.NOW - 100 * DAY, self.NOW - 3_600_000)
+        self.download(cloud)
+        self.assertEqual(self.download(cloud), 0)
+
+
+class EnvFileTest(unittest.TestCase):
+    def test_only_switchbot_keys_are_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ".env"
+            path.write_text(
+                "# a comment\n"
+                "SPOTIPY_CLIENT_ID=not-mine\n"
+                'SWITCHBOT_EMAIL="me@example.com"\n'
+                "SWITCHBOT_PASSWORD = 'p a s s'\n"
+                "\n"
+                "SWITCHBOT_TOKEN=abc\n",
+                encoding="utf-8",
+            )
+            values = fs.read_env_file(path)
+        self.assertEqual(
+            values,
+            {
+                "SWITCHBOT_EMAIL": "me@example.com",
+                "SWITCHBOT_PASSWORD": "p a s s",
+                "SWITCHBOT_TOKEN": "abc",
+            },
+        )
 
 
 if __name__ == "__main__":

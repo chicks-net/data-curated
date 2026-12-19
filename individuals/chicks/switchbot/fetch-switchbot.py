@@ -4,10 +4,10 @@
 # dependencies = ["bleak>=1.0"]
 # ///
 """
-Fetch SwitchBot temperature/humidity readings over Bluetooth LE and store
-them in a SQLite database (switchbot.db).
+Fetch SwitchBot temperature/humidity readings over Bluetooth LE and from
+SwitchBot's cloud, and store them in a SQLite database (switchbot.db).
 
-Two sources, both read-only:
+Three sources, all read-only:
 
 Advertisements: Every SwitchBot meter (and the Hub 2) broadcasts its
 current temperature and humidity. A passive scan records one
@@ -24,8 +24,15 @@ are sent; the device clock and settings are never touched. Downloads
 are incremental: each run only pulls readings newer than what is
 already stored for that recording slot.
 
-The Hub 2 does not answer the history commands, so its history has to be
-built up from advertisement observations by running this on a schedule.
+Cloud history: SwitchBot's cloud holds one reading a minute for every
+sensor linked to a hub, going back years. With --cloud the script
+downloads it for the devices the database knows. That is the only
+history the Hub 2 has, and it reaches further back than a meter's own
+memory does. It comes from the phone app's own, undocumented API (see
+https://github.com/chicks-net/data-curated/issues/722), so it needs the
+SwitchBot account's email address and password, and it runs about an
+hour behind. Cloud readings go in their own table, because their
+timestamps are not the meter's.
 
 See README.md for setup on macOS and Linux.
 """
@@ -34,9 +41,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
+import json
+import os
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +75,29 @@ MODELS = {
 # Models known to answer the on-device history commands.
 HISTORY_MODELS = {"T", "i", "w"}
 
+# Models with history in SwitchBot's cloud, with the deviceType its API
+# expects. Only models checked against a real device are listed.
+CLOUD_MODELS = {"v": "WoHub2", "i": "WoMeterPlus"}
+CLOUD_LIGHT_TYPES = {"WoHub2"}  # a hub also reports its light level
+
+# The phone app's own API, which serves the cloud history. It isn't
+# documented; the paths and formats come from reading the Android app
+# (see issue #722).
+ACCOUNT_API = "https://account.api.switchbot.net"
+CLOUD_API = "https://wonderlabs.{region}.api.switchbot.net"
+APP_CLIENT_ID = "5nnwmhmsa9xxskm14hd85lm9bm"  # from the app's switchbot_config.json
+CLOUD_TIMEOUT = 60
+CLOUD_PAUSE = 0.5  # between requests, one at a time as the app does
+# Days of cloud history to download by default. The cloud holds about
+# two years, at roughly 60 MB of database per device per year, so the
+# default keeps the database small; --cloud-days raises it.
+DEFAULT_CLOUD_DAYS = 90
+
+DAY_MS = 86_400_000
+CLOUD_WINDOW_MS = 30 * DAY_MS  # a month, as the app asks; 90 days get refused
+CLOUD_MAX_WINDOWS = 40  # a first download stops after about 1,200 days
+CLOUD_OVERLAP_MS = DAY_MS  # how far before `start` the server returns data
+
 CMD_LIST_SLOTS = bytes([0x57, 0x0F, 0x3A])
 CMD_SLOT_INFO = bytes([0x57, 0x0F, 0x3B])
 CMD_READ = bytes([0x57, 0x0F, 0x3C])
@@ -79,6 +115,10 @@ PROGRESS = sys.stdout.isatty()
 
 class ProtocolError(RuntimeError):
     """Raised when a meter replies with an unexpected status."""
+
+
+class CloudError(RuntimeError):
+    """Raised when SwitchBot's cloud rejects a request or can't be reached."""
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +293,90 @@ def first_index_after(info: SlotInfo, last_ts: int | None) -> int:
     return min(info.count, (last_ts - info.oldest) // info.interval + 1)
 
 
+@dataclass
+class CloudReading:
+    """One point from SwitchBot's cloud. ts_ms is epoch milliseconds."""
+
+    ts_ms: int
+    temperature_c: float
+    humidity: int
+    light_level: int | None
+
+
+def parse_cloud_reply(data: dict, with_light: bool) -> list[CloudReading]:
+    """Turn the `data` object of a cloud history reply into readings.
+
+    It holds one list per metric, each of {timestamp, info} objects and
+    all the same length, aligned by index. Temperature and humidity are
+    required; light level is only present for hubs."""
+    temperature = data.get("temperature") or []
+    humidity = data.get("humidity") or []
+    light = data.get("light") if with_light else None
+    out = []
+    for i, temp in enumerate(temperature):
+        if i >= len(humidity):
+            break  # a series without its pair can't be placed in time
+        out.append(
+            CloudReading(
+                ts_ms=int(temp["timestamp"]),
+                temperature_c=float(temp["info"]),
+                humidity=int(humidity[i]["info"]),
+                light_level=int(light[i]["info"]) if light and i < len(light) else None,
+            )
+        )
+    return out
+
+
+def new_cloud_windows(
+    now_ms: int, newest_ms: int, floor_ms: int | None = None
+) -> Iterator[tuple[int, int]]:
+    """Yield request windows in milliseconds, newest first, covering the
+    time since the newest stored reading.
+
+    The first window spans that time plus half a day of overlap, at least
+    a day and at most a month. The server returns data from about a day
+    before `start` (CLOUD_OVERLAP_MS), so a later window only needs to
+    start a day after the newest stored reading, or a day after the
+    lookback limit when that is nearer. The first window itself always
+    ends at now, since the newest reading is usually less than a day
+    old."""
+    reach = max(newest_ms, floor_ms) if floor_ms is not None else newest_ms
+    span = min(CLOUD_WINDOW_MS, max(DAY_MS, now_ms - newest_ms - DAY_MS // 2))
+    start, end = now_ms - span, now_ms
+    while start - CLOUD_OVERLAP_MS > reach:
+        yield start, end
+        end, start = start, start - span
+    if reach + CLOUD_OVERLAP_MS < end:
+        start = max(start, reach + CLOUD_OVERLAP_MS)
+    if start < end:
+        yield start, end
+
+
+def old_cloud_windows(
+    now_ms: int, oldest_ms: int | None, lookback_ms: int | None
+) -> Iterator[tuple[int, int]]:
+    """Yield month-long request windows in milliseconds, going back from
+    the oldest stored reading, or from now when nothing is stored.
+
+    The caller stops at the first window that stores nothing, which is
+    where the cloud's record ends. With a lookback limit the last window
+    is trimmed so that its reach, a day before `start`, stops at the
+    limit, and windows also end at CLOUD_MAX_WINDOWS, so a first download
+    can't run forever."""
+    floor = now_ms - lookback_ms if lookback_ms else None
+    end = now_ms if oldest_ms is None else min(oldest_ms + CLOUD_OVERLAP_MS, now_ms)
+    start = end - CLOUD_WINDOW_MS
+    for _ in range(CLOUD_MAX_WINDOWS):
+        if floor is not None and start < floor + CLOUD_OVERLAP_MS:
+            start = floor + CLOUD_OVERLAP_MS
+            if start >= end:
+                return
+            yield start, end
+            return
+        yield start, end
+        end, start = start, start - CLOUD_WINDOW_MS
+
+
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
@@ -276,6 +400,29 @@ CREATE TABLE IF NOT EXISTS history (
     temperature_f REAL NOT NULL,
     humidity INTEGER NOT NULL,
     PRIMARY KEY (mac, ts)
+);
+
+-- Readings downloaded from SwitchBot's cloud: one a minute. They get
+-- their own table, because their timestamps are when the cloud received
+-- each reading, which is not the meter's own two-minute clock behind
+-- `history`. ts_ms is epoch milliseconds.
+CREATE TABLE IF NOT EXISTS cloud_history (
+    mac TEXT NOT NULL REFERENCES devices(mac),
+    ts_ms INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    temperature_c REAL NOT NULL,
+    temperature_f REAL NOT NULL,
+    humidity INTEGER NOT NULL,
+    light_level INTEGER,
+    PRIMARY KEY (mac, ts_ms)
+);
+
+-- Devices whose oldest cloud reading has been stored. Once a device is
+-- listed here, later runs only ask the cloud for readings newer than the
+-- newest stored one.
+CREATE TABLE IF NOT EXISTS cloud_backfill (
+    mac TEXT PRIMARY KEY REFERENCES devices(mac),
+    complete_at TEXT NOT NULL
 );
 
 -- Point-in-time readings from advertisements (one per device per run).
@@ -366,6 +513,52 @@ def last_history_ts(conn: sqlite3.Connection, mac: str, info: SlotInfo) -> int |
         (mac, info.oldest, info.newest),
     ).fetchone()
     return row[0]
+
+
+def insert_cloud_history(
+    conn: sqlite3.Connection, mac: str, rows: list[CloudReading]
+) -> int:
+    before = conn.total_changes
+    conn.executemany(
+        """INSERT OR IGNORE INTO cloud_history
+            (mac, ts_ms, recorded_at, temperature_c, temperature_f, humidity, light_level)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                mac,
+                r.ts_ms,
+                iso(r.ts_ms / 1000),
+                r.temperature_c,
+                c_to_f(r.temperature_c),
+                r.humidity,
+                r.light_level,
+            )
+            for r in rows
+        ],
+    )
+    return conn.total_changes - before
+
+
+def cloud_range(conn: sqlite3.Connection, mac: str) -> tuple[int | None, int | None]:
+    """Newest and oldest stored cloud timestamps for a device, in ms."""
+    row = conn.execute(
+        "SELECT MAX(ts_ms), MIN(ts_ms) FROM cloud_history WHERE mac = ?", (mac,)
+    ).fetchone()
+    newest, oldest = row[0], row[1]
+    return (newest, oldest) if newest is not None else (None, None)
+
+
+def cloud_backfill_complete(conn: sqlite3.Connection, mac: str) -> bool:
+    row = conn.execute("SELECT 1 FROM cloud_backfill WHERE mac = ?", (mac,)).fetchone()
+    return row is not None
+
+
+def mark_cloud_backfill_complete(conn: sqlite3.Connection, mac: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO cloud_backfill (mac, complete_at) VALUES (?, ?)",
+        (mac, iso(time.time())),
+    )
+    conn.commit()
 
 
 def record_fetch(
@@ -550,59 +743,311 @@ async def download_history(seen: Seen, conn, max_requests: int | None) -> int:
         return added
 
 
-async def run(args) -> int:
-    conn = open_db(args.db)
-    print(f"Scanning {args.scan_seconds:g}s for SwitchBot devices...")
+# ---------------------------------------------------------------------------
+# Cloud: the phone app's own API (see issue #722)
+# ---------------------------------------------------------------------------
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """Read SWITCHBOT_* values from a .env file.
+
+    Only SWITCHBOT_-prefixed keys are honored, so an unrelated .env found
+    higher up can't put anything else into this process. Simple KEY=VALUE
+    lines only: blank lines and # comments are skipped, and one pair of
+    matching quotes around a value is removed."""
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key.startswith("SWITCHBOT_"):
+            values[key] = value
+    return values
+
+
+def find_env_file() -> Path | None:
+    """Find a .env file: up from this script as far as the repo root, then
+    the same from the working directory."""
+    seen: set[Path] = set()
+    for start in (SCRIPT_DIR, Path.cwd()):
+        for directory in (start.resolve(), *start.resolve().parents):
+            if directory in seen:
+                break
+            seen.add(directory)
+            candidate = directory / ".env"
+            if candidate.is_file():
+                return candidate
+            if (directory / ".git").exists():
+                break
+    return None
+
+
+def cloud_credentials() -> tuple[str, str] | None:
+    """Account email and password from the environment or a .env file,
+    or None. Environment variables win over the file."""
+    values = dict(os.environ)
+    path = find_env_file()
+    if path:
+        for key, value in read_env_file(path).items():
+            values.setdefault(key, value)
+    email, password = values.get("SWITCHBOT_EMAIL"), values.get("SWITCHBOT_PASSWORD")
+    if email and password:
+        return email, password
+    return None
+
+
+def cloud_post(url: str, body: dict, token: str | None = None) -> dict:
+    """POST JSON to SwitchBot's API and return the parsed reply.
+
+    Errors name the host and status only. They end up in the database and
+    on the terminal, and a reply could echo credentials."""
+    headers = {"Content-Type": "application/json; charset=utf8"}
+    if token:
+        headers["authorization"] = token  # the app sends it bare, no "Bearer"
+    request = urllib.request.Request(
+        url, data=json.dumps(body).encode(), headers=headers, method="POST"
+    )
+    host = url.split("/")[2]
     try:
-        found = await scan(args.scan_seconds)
-    except Exception as exc:  # bleak raises backend-specific errors
+        with urllib.request.urlopen(request, timeout=CLOUD_TIMEOUT) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raise CloudError(f"HTTP {exc.code} from {host}") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise CloudError(f"can't reach {host}: {getattr(exc, 'reason', exc)}") from None
+    except ValueError:
+        raise CloudError(f"{host} sent something that isn't JSON") from None
+
+
+def cloud_session(email: str, password: str) -> tuple[str, str]:
+    """Log in to the SwitchBot account; return (API base URL, token)."""
+    reply = cloud_post(
+        f"{ACCOUNT_API}/account/api/v1/user/login",
+        {
+            "clientId": APP_CLIENT_ID,
+            "username": email,
+            "password": password,
+            "grantType": "password",
+            "verifyCode": "",
+        },
+    )
+    body = reply.get("body") if isinstance(reply, dict) else None
+    token = body.get("access_token") if isinstance(body, dict) else None
+    if not token:
+        code = reply.get("statusCode") if isinstance(reply, dict) else "?"
+        raise CloudError(f"login was refused (statusCode {code})")
+    reply = cloud_post(f"{ACCOUNT_API}/account/api/v1/user/userinfo", {}, token)
+    userinfo = reply.get("body") if isinstance(reply, dict) else None
+    region = userinfo.get("botRegion") if isinstance(userinfo, dict) else None
+    return CLOUD_API.format(region=region or "us"), token
+
+
+def cloud_readings(
+    base: str, token: str, mac: str, device_type: str, start: int, end: int
+) -> list[CloudReading]:
+    """Read one window of a device's history from the cloud."""
+    metrics = ["temperature", "humidity"]
+    if device_type in CLOUD_LIGHT_TYPES:
+        metrics.append("light")
+    reply = cloud_post(
+        f"{base}/devicedata/v1/data/detail",
+        {
+            "deviceID": mac.replace(":", "").upper(),
+            "deviceType": device_type,
+            "dataMetricsTypes": metrics,
+            "start": start,
+            "end": end,
+        },
+        token,
+    )
+    code = (
+        reply.get("resultCode", reply.get("statusCode"))
+        if isinstance(reply, dict)
+        else None
+    )
+    data = reply.get("data", reply.get("body")) if isinstance(reply, dict) else None
+    if code != 100 or not isinstance(data, dict):
+        raise CloudError(f"history request was refused (resultCode {code})")
+    return parse_cloud_reply(data, "light" in metrics)
+
+
+def download_cloud(
+    conn: sqlite3.Connection,
+    mac: str,
+    read: Callable[[int, int], list[CloudReading]],
+    now_ms: int | None = None,
+    lookback_ms: int | None = None,
+) -> int:
+    """Store the cloud readings the database doesn't have yet.
+
+    `read(start_ms, end_ms)` fetches one window, which lets the tests
+    stand in for the network. Windows come in two groups: new readings,
+    then, unless the cloud's oldest reading is known to be stored, older
+    ones. Each group stops at the first window that stores nothing. For
+    new readings that means there are none. For older ones it means the
+    cloud's record has been reached, and that gets remembered."""
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    newest, oldest = cloud_range(conn, mac)
+    floor = now_ms - lookback_ms if lookback_ms else None
+    groups: list[tuple[bool, Iterator[tuple[int, int]]]] = []
+    if newest is not None:
+        groups.append((False, new_cloud_windows(now_ms, newest, floor)))
+    if not cloud_backfill_complete(conn, mac):
+        groups.append((True, old_cloud_windows(now_ms, oldest, lookback_ms)))
+
+    added = 0
+    windows = 0
+    started = time.monotonic()
+    for older, window_list in groups:
+        for start, end in window_list:
+            stored = insert_cloud_history(conn, mac, read(start, end))
+            conn.commit()
+            added += stored
+            windows += 1
+            if PROGRESS:
+                rate = added / max(time.monotonic() - started, 1e-6)
+                print(
+                    f"\r  {mac}: {added} added in {windows} window(s) ({rate:.0f}/s)   ",
+                    end="",
+                    flush=True,
+                )
+            if stored == 0:
+                if older:
+                    mark_cloud_backfill_complete(conn, mac)
+                break
+            time.sleep(CLOUD_PAUSE)
+    if PROGRESS and windows:
+        print()
+    return added
+
+
+def fetch_cloud(
+    conn: sqlite3.Connection, only: set[str] | None, lookback_days: int | None
+) -> int:
+    """Download cloud history for every supported device the database
+    knows, and return how many of them failed.
+
+    The devices come from the database rather than from this run's scan,
+    so cloud history still arrives when a sensor is out of Bluetooth
+    range or there is no Bluetooth at all."""
+    known = conn.execute("SELECT mac, model_code FROM devices ORDER BY mac").fetchall()
+    wanted = [
+        (mac, CLOUD_MODELS[code])
+        for mac, code in known
+        if code in CLOUD_MODELS and (only is None or mac in only)
+    ]
+    if not wanted:
+        print("No device in the database has cloud history yet; run a scan first.")
+        return 0
+    credentials = cloud_credentials()
+    if credentials is None:
         print(
-            f"Bluetooth scan failed ({type(exc).__name__}: {exc}). Is Bluetooth on, "
-            "and is this terminal allowed to use it? See README.md.",
+            "--cloud needs the account's SWITCHBOT_EMAIL and SWITCHBOT_PASSWORD, "
+            "from the environment or a .env file. See README.md.",
             file=sys.stderr,
         )
-        return 1
-    if args.device:
-        wanted = {m.upper() for m in args.device}
-        found = [s for s in found if s.advert.mac in wanted]
-    if not found:
+        return len(wanted)
+    base, token = cloud_session(*credentials)
+    print(f"Downloading cloud history for {len(wanted)} device(s)...")
+    lookback_ms = lookback_days * DAY_MS if lookback_days else None
+    failures = 0
+    for mac, device_type in wanted:
+        read = functools.partial(cloud_readings, base, token, mac, device_type)
+        try:
+            added = download_cloud(conn, mac, read, lookback_ms=lookback_ms)
+            record_fetch(conn, mac, added, True, "cloud")
+            print(f"  {mac}: {added} new readings stored")
+            if not cloud_backfill_complete(conn, mac):
+                print(
+                    "    older readings are still in the cloud; raise --cloud-days to get them"
+                )
+        except CloudError as exc:  # keep going with other devices
+            failures += 1
+            record_fetch(conn, mac, 0, False, f"cloud: {type(exc).__name__}: {exc}")
+            print(f"  {mac} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return failures
+
+
+async def run(args) -> int:
+    conn = open_db(args.db)
+    only = {m.upper() for m in args.device} if args.device else None
+
+    print(f"Scanning {args.scan_seconds:g}s for SwitchBot devices...")
+    found: list[Seen] = []
+    try:
+        found = await scan(args.scan_seconds)
+        if only:
+            found = [s for s in found if s.advert.mac in only]
+    except Exception as exc:  # bleak raises backend-specific errors
+        if not args.cloud:
+            print(
+                f"Bluetooth scan failed ({type(exc).__name__}: {exc}). Is Bluetooth on, "
+                "and is this terminal allowed to use it? See README.md.",
+                file=sys.stderr,
+            )
+            return 1
         print(
-            "No SwitchBot devices found. Is Bluetooth on and the terminal allowed to use it?"
+            f"Bluetooth scan failed ({type(exc).__name__}: {exc}); continuing with the cloud.",
+            file=sys.stderr,
         )
-        return 1
-
-    now_ts = int(time.time())
-    now = iso(now_ts)
-    for s in found:
-        a = s.advert
-        reading = (
-            f"{a.temperature_c} °C / {c_to_f(a.temperature_c)} °F, {a.humidity}%"
-            if a.temperature_c is not None
-            else "no reading"
-        )
-        battery = f", battery {a.battery}%" if a.battery is not None else ""
-        print(f"  {a.mac}  {a.model_name:<13} {reading}{battery}  (rssi {s.rssi})")
-        if not args.dry_run:
-            upsert_device(conn, a, now)
-            insert_observation(conn, a, now_ts, s.rssi)
-    conn.commit()
-
-    if args.dry_run or args.no_history:
-        return 0
+    if not found:
+        if not args.cloud:
+            print(
+                "No SwitchBot devices found. Is Bluetooth on and the terminal allowed to use it?"
+            )
+            return 1
+        print("No SwitchBot devices found over Bluetooth; continuing with the cloud.")
 
     failures = 0
-    for s in found:
-        if s.advert.model_code not in HISTORY_MODELS:
-            continue
-        print(f"Downloading history from {s.advert.mac} ({s.advert.model_name})...")
+    if found:
+        now_ts = int(time.time())
+        now = iso(now_ts)
+        for s in found:
+            a = s.advert
+            reading = (
+                f"{a.temperature_c} °C / {c_to_f(a.temperature_c)} °F, {a.humidity}%"
+                if a.temperature_c is not None
+                else "no reading"
+            )
+            battery = f", battery {a.battery}%" if a.battery is not None else ""
+            print(f"  {a.mac}  {a.model_name:<13} {reading}{battery}  (rssi {s.rssi})")
+            if not args.dry_run:
+                upsert_device(conn, a, now)
+                insert_observation(conn, a, now_ts, s.rssi)
+        conn.commit()
+
+        if not args.dry_run and not args.no_history:
+            for s in found:
+                if s.advert.model_code not in HISTORY_MODELS:
+                    continue
+                print(
+                    f"Downloading history from {s.advert.mac} ({s.advert.model_name})..."
+                )
+                try:
+                    added = await download_history(s, conn, args.max_requests)
+                    record_fetch(conn, s.advert.mac, added, True)
+                    print(f"  {added} new readings stored")
+                except Exception as exc:  # keep going with other devices
+                    failures += 1
+                    record_fetch(
+                        conn, s.advert.mac, 0, False, f"{type(exc).__name__}: {exc}"
+                    )
+                    print(f"  failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+    if args.dry_run:
+        if args.cloud:
+            print("Dry run: not downloading from the cloud.")
+        return 0
+    if args.cloud:
         try:
-            added = await download_history(s, conn, args.max_requests)
-            record_fetch(conn, s.advert.mac, added, True)
-            print(f"  {added} new readings stored")
-        except Exception as exc:  # keep going with other devices
+            failures += fetch_cloud(conn, only, args.cloud_days)
+        except CloudError as exc:
             failures += 1
-            record_fetch(conn, s.advert.mac, 0, False, f"{type(exc).__name__}: {exc}")
-            print(f"  failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"Cloud history failed: {exc}", file=sys.stderr)
     return 1 if failures else 0
 
 
@@ -638,6 +1083,20 @@ def main() -> int:
         "--max-requests",
         type=int,
         help="stop each slot after N read requests (smoke test)",
+    )
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="also download history from SwitchBot's cloud; needs the account "
+        "login (see README.md)",
+    )
+    parser.add_argument(
+        "--cloud-days",
+        type=int,
+        metavar="N",
+        default=DEFAULT_CLOUD_DAYS,
+        help="with --cloud, look no further back than N days (default: %(default)s). "
+        "The cloud holds about two years; 0 asks for all of it",
     )
     args = parser.parse_args()
     return asyncio.run(run(args))
