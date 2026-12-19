@@ -20,8 +20,10 @@ fetch-switchbot *args:
 switchbot-test:
     #!/usr/bin/env bash
     set -euo pipefail
+    just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
     echo "{{GREEN}}Running switchbot unit tests...{{NORMAL}}"
-    python3 -m unittest test_fetch_switchbot
+    # The script needs Python 3.11+ (datetime.UTC); let uv pick one
+    uv run --no-project --python '>=3.11' python -m unittest test_fetch_switchbot
 
 # View SwitchBot database in Datasette
 [group('switchbot')]

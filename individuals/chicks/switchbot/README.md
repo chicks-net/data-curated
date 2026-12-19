@@ -87,6 +87,8 @@ whose position moved.
 
 `ts` is Unix epoch seconds. `recorded_at` and `observed_at` are the same
 times in UTC ISO-8601. Temperatures are stored in both °C and °F.
+All observations from one run share the run's start time, not the
+moment each advertisement arrived during the 30-second scan.
 
 The readings carry no timestamps of their own. A reading's time is the
 slot's oldest timestamp plus its index times the interval. The meter's

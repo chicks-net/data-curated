@@ -71,6 +71,10 @@ STATUS_SHIFTED = 0x02  # indices moved (oldest readings dropped) or bad request
 
 MAX_PER_REQUEST = 6  # the meter rejects more, and odd counts
 REQUESTS_PER_BATCH = 25  # slot info is re-checked around each batch
+MAX_STALLED_BATCHES = 5  # consecutive batches that store nothing
+
+# \r progress lines only make sense on a terminal, not in cron/launchd logs.
+PROGRESS = sys.stdout.isatty()
 
 
 class ProtocolError(RuntimeError):
@@ -364,7 +368,13 @@ def last_history_ts(conn: sqlite3.Connection, mac: str, info: SlotInfo) -> int |
     return row[0]
 
 
-def record_fetch(conn, mac, added, success, notes=None) -> None:
+def record_fetch(
+    conn: sqlite3.Connection,
+    mac: str,
+    added: int,
+    success: bool,
+    notes: str | None = None,
+) -> None:
     conn.execute(
         "INSERT INTO fetch_history (fetched_at, mac, history_added, success, notes) VALUES (?, ?, ?, ?, ?)",
         (iso(time.time()), mac, added, int(success), notes),
@@ -437,7 +447,9 @@ async def download_slot(
     link: MeterLink, conn, mac: str, slot: int, max_requests: int | None
 ) -> int:
     info = await link.slot_info(slot)
-    if info.count == 0:
+    if info.count < 2:
+        # Reads come in pairs, so a slot with a single reading (a fresh
+        # recording period) waits for the next run.
         return 0
     if not info.consistent():
         print(
@@ -455,13 +467,14 @@ async def download_slot(
 
     added = 0
     requests = 0
-    shifts = 0
+    stalls = 0
     started = time.monotonic()
     while index < info.count:
         if max_requests is not None and requests >= max_requests:
             print(f"  stopping after {requests} requests (--max-requests)")
             break
         before = info
+        batch_start = index
         rows: list[tuple[int, Reading]] = []
         try:
             for _ in range(REQUESTS_PER_BATCH):
@@ -482,9 +495,6 @@ async def download_slot(
                 index = start + n
             info = await link.slot_info(slot)
         except IndexShifted:
-            shifts += 1
-            if shifts > 5:
-                raise
             info = await link.slot_info(slot)
             rows = []
         if info.oldest != before.oldest:
@@ -496,13 +506,26 @@ async def download_slot(
         added += insert_history(conn, mac, rows)
         conn.commit()
         index = first_index_after(info, last_history_ts(conn, mac, info))
-        rate = added / max(time.monotonic() - started, 1e-6)
-        print(
-            f"\r  slot {slot}: {added} added, {info.count - index} to go ({rate:.0f}/s)   ",
-            end="",
-            flush=True,
-        )
-    print()
+        # A batch can legitimately make no progress when the meter drops
+        # old readings mid-batch, but not over and over: give up rather
+        # than spin forever against a meter that misbehaves.
+        if index > batch_start:
+            stalls = 0
+        else:
+            stalls += 1
+            if stalls > MAX_STALLED_BATCHES:
+                raise ProtocolError(
+                    f"slot {slot}: no progress after {stalls} batches at index {batch_start}"
+                )
+        if PROGRESS:
+            rate = added / max(time.monotonic() - started, 1e-6)
+            print(
+                f"\r  slot {slot}: {added} added, {info.count - index} to go ({rate:.0f}/s)   ",
+                end="",
+                flush=True,
+            )
+    if PROGRESS:
+        print()
     return added
 
 
@@ -512,6 +535,9 @@ async def download_history(seen: Seen, conn, max_requests: int | None) -> int:
     device = await BleakScanner.find_device_by_address(seen.ble_address, timeout=15)
     if device is None:
         raise ProtocolError("device disappeared before connecting")
+    # Each slot only covers its own [oldest, newest] range, and slots are
+    # separate recording periods, so their ranges don't overlap; that is
+    # what lets last_history_ts() scope progress to one slot.
     async with BleakClient(device, timeout=20) as client:
         link = MeterLink(client)
         await link.start()
