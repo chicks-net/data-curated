@@ -818,6 +818,17 @@ def cloud_credentials() -> tuple[str, str] | None:
     return None
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so the account token is never sent to another
+    host than the one it was meant for."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def cloud_post(url: str, body: dict, token: str | None = None) -> dict:
     """POST JSON to SwitchBot's API and return the parsed reply.
 
@@ -831,7 +842,7 @@ def cloud_post(url: str, body: dict, token: str | None = None) -> dict:
     )
     host = url.split("/")[2]
     try:
-        with urllib.request.urlopen(request, timeout=CLOUD_TIMEOUT) as response:
+        with _OPENER.open(request, timeout=CLOUD_TIMEOUT) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
         raise CloudError(f"HTTP {exc.code} from {host}") from None
@@ -939,6 +950,8 @@ def download_cloud(
     for older, window_list in groups:
         for start, end in window_list:
             if windows:
+                # A plain sleep: the cloud download runs after the Bluetooth
+                # work is finished, so nothing else is waiting on the loop.
                 time.sleep(CLOUD_PAUSE)
             stored = insert_cloud_history(conn, mac, read(start, end))
             conn.commit()
@@ -1147,7 +1160,20 @@ async def run(args) -> int:
     return 1 if failures else 0
 
 
-def main() -> int:
+def nonnegative_days(text: str) -> int:
+    """argparse type for --cloud-days: 0 means no limit, so no negatives."""
+    try:
+        days = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} isn't a whole number of days"
+        ) from None
+    if days < 0:
+        raise argparse.ArgumentTypeError("the number of days can't be negative")
+    return days
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1188,13 +1214,17 @@ def main() -> int:
     )
     parser.add_argument(
         "--cloud-days",
-        type=int,
+        type=nonnegative_days,
         metavar="N",
         default=DEFAULT_CLOUD_DAYS,
         help="with --cloud, look no further back than N days (default: %(default)s). "
         "The cloud holds about two years; 0 asks for all of it",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
     return asyncio.run(run(args))
 
 

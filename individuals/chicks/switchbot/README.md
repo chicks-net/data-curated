@@ -113,6 +113,11 @@ or set them as environment variables. The repository ignores `.env`
 files. The login reaches the whole account, not only the readings, so
 keep it out of the repository and out of anything shared.
 
+With `--cloud`, a Bluetooth scan that fails doesn't fail the run,
+because the cloud part works without Bluetooth. If a scheduled run is
+also meant to collect a meter's on-device history, watch for that
+warning in its output: the run still exits successfully.
+
 What to expect:
 
 - **What arrives.** One reading a minute, with temperature and humidity

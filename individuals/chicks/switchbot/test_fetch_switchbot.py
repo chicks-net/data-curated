@@ -1045,6 +1045,36 @@ class FetchCloudTest(unittest.TestCase):
             self.assertNotIn("older readings", out.getvalue())
 
 
+class OptionsTest(unittest.TestCase):
+    def test_cloud_days_cant_be_negative(self):
+        parser = fs.build_parser()
+        self.assertEqual(parser.parse_args([]).cloud_days, fs.DEFAULT_CLOUD_DAYS)
+        self.assertEqual(parser.parse_args(["--cloud-days", "0"]).cloud_days, 0)
+        for bad in ("-5", "soon"):
+            with (
+                self.assertRaises(SystemExit),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                parser.parse_args(["--cloud-days", bad])
+
+
+class RedirectTest(unittest.TestCase):
+    def test_redirects_are_refused(self):
+        # A redirect handler that returns nothing makes urllib raise the
+        # 3xx as an error instead of following it with the token attached.
+        request = fs.urllib.request.Request("https://example.invalid/a")
+        handler = fs.NoRedirect()
+        self.assertIsNone(
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://evil.example/"
+            )
+        )
+        self.assertNotIn(
+            fs.urllib.request.HTTPRedirectHandler,
+            [type(h) for h in fs._OPENER.handlers],
+        )
+
+
 class LargeDatabaseTest(unittest.TestCase):
     def warnings_from(self, db, **kwargs):
         err = io.StringIO()
