@@ -1,0 +1,134 @@
+# SwitchBot temperature and humidity
+
+Temperature and humidity readings from the SwitchBot sensors around the
+house, pulled over Bluetooth LE into `switchbot.db` for Datasette. This
+replaces the old routine of exporting a CSV from the phone app and
+AirDropping it over.
+
+See [issue #722](https://github.com/chicks-net/data-curated/issues/722)
+for the research behind this.
+
+## Where the data comes from
+
+`fetch-switchbot.py` uses two Bluetooth sources. Both are read-only.
+
+- **Advertisements.** Every SwitchBot meter, and the Hub 2, broadcasts
+  its current reading every few seconds. A passive scan picks those up
+  with no pairing, hub, or cloud account. Each run stores one row per
+  device in `observations`, with battery level where the device
+  reports it.
+- **On-device history.** The Meter, Meter Plus and Outdoor Meter keep
+  roughly two months of readings in memory: one every 2 minutes on the
+  Meter and Meter Plus, one a minute on the Outdoor Meter. That's the
+  data the app's CSV export comes from. The script connects over GATT
+  and downloads it into `history`.
+
+The history commands aren't documented by SwitchBot. They were
+reverse-engineered from the app in
+[OpenWonderLabs/python-host#41](https://github.com/OpenWonderLabs/python-host/issues/41),
+and the decoding follows
+[UzukiLab/SwitchBot.Meter.Web](https://github.com/UzukiLab/SwitchBot.Meter.Web).
+A firmware update could break them. The script never sends the app's
+clock-set command or changes any setting.
+
+The **Hub 2 doesn't answer the history commands**, and the SwitchBot
+cloud API only returns current readings. So the Hub 2's history comes
+from collecting advertisement observations on a schedule.
+
+### Supported models
+
+| Model | Ad byte | Live reading | History download |
+| --- | --- | --- | --- |
+| Meter | `T` | yes | yes (unverified here) |
+| Meter Plus | `i` | yes | yes (verified) |
+| Outdoor Meter | `w` | yes | yes (unverified here) |
+| Hub 2 | `v` | yes (no battery) | no |
+
+## Usage
+
+```bash
+just fetch-switchbot                 # scan, record live readings, download new history
+just fetch-switchbot --dry-run       # scan and print what's nearby, write nothing
+just fetch-switchbot --no-history    # live readings only (quick, no connections)
+just fetch-switchbot --device EF:80:18:B5:27:C4   # only one sensor (repeatable)
+just fetch-switchbot --max-requests 10            # smoke test: a few reads per slot
+just switchbot-status                # devices, history range, latest readings
+just switchbot-db                    # browse in Datasette
+just switchbot-test                  # unit tests, no Bluetooth needed
+```
+
+The default scan runs 30 seconds. The Meter Plus advertises often
+enough, but a 10-second scan missed it about half the time.
+
+### How long it takes
+
+Each read request returns at most 6 readings. The first download from a
+full Meter Plus, about 48,000 readings, takes roughly 9 minutes at about
+90 readings a second. Later runs only fetch readings newer than the
+last stored one, so they finish in a few seconds. An interrupted run
+picks up where it stopped.
+
+### Don't wait too long between runs
+
+The meter drops its oldest readings once memory fills, which is about
+67 days on a Meter Plus. Run the script at least once a month and
+nothing gets lost. The script handles readings being dropped during a
+download: it re-checks the slot after each batch and re-reads anything
+whose position moved.
+
+## Database
+
+| Table | What's in it |
+| --- | --- |
+| `devices` | One row per sensor: MAC, model, first and last seen |
+| `history` | Downloaded readings, keyed on `(mac, ts)` |
+| `observations` | Advertisement readings, keyed on `(mac, ts)`, plus battery and RSSI |
+| `fetch_history` | One row per history download attempt, with errors in `notes` |
+
+`ts` is Unix epoch seconds. `recorded_at` and `observed_at` are the same
+times in UTC ISO-8601. Temperatures are stored in both °C and °F.
+All observations from one run share the run's start time, not the
+moment each advertisement arrived during the 30-second scan.
+
+The readings carry no timestamps of their own. A reading's time is the
+slot's oldest timestamp plus its index times the interval. The meter's
+clock is set by the app. If someone resets it and the slot's numbers
+stop adding up, the script skips that slot rather than guess.
+
+Devices are identified by their Bluetooth MAC, which the sensors
+broadcast to anyone nearby anyway. No room names are stored.
+
+## Setup
+
+You need [uv](https://docs.astral.sh/uv/). `bleak` is declared as a
+PEP 723 inline dependency, so `uv run` installs it automatically.
+Readings only work within Bluetooth range: a sensor at -90 dBm or
+weaker may show up in the scan but fail to connect.
+
+### macOS
+
+Bluetooth goes through CoreBluetooth. The first time a terminal app
+uses Bluetooth, macOS may ask for permission. If the scan finds nothing,
+check System Settings → Privacy & Security → Bluetooth and allow your
+terminal (Terminal, iTerm2, Ghostty, and so on). Jobs run from
+`launchd` might not inherit that permission, so test a scheduled run
+before relying on it.
+
+On macOS, bleak connects using a per-machine UUID rather than the MAC.
+The script reads the real MAC from the manufacturer data, so the
+database uses the same IDs on every machine.
+
+### Linux
+
+Bluetooth goes through BlueZ over D-Bus. You need the `bluez` package
+running (`systemctl status bluetooth`) and a user allowed to use it,
+which is usually the default on desktop distros. On a headless box, try
+`bluetoothctl power on` first.
+
+## Ideas for later
+
+- An importer for the app's CSV export, to backfill anything older than
+  the meter's two months and the Hub 2's cloud-only history.
+- An R script graphing temperature and humidity per sensor.
+- Running `just fetch-switchbot --no-history` hourly from cron or launchd
+  to build up the Hub 2's history.

@@ -1,0 +1,60 @@
+# SwitchBot temperature/humidity recipes
+
+# Examples: just fetch-switchbot --dry-run
+#           just fetch-switchbot --no-history
+#           just fetch-switchbot --device EF:80:18:B5:27:C4 --max-requests 10
+# Fetch SwitchBot readings over Bluetooth (adverts + on-device history)
+[working-directory("individuals/chicks/switchbot")]
+[group('switchbot')]
+fetch-switchbot *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "{{GREEN}}Fetching SwitchBot readings over Bluetooth...{{NORMAL}}"
+    # shellcheck disable=SC1083
+    uv run fetch-switchbot.py {{ args }}
+
+# Run SwitchBot unit tests (no Bluetooth needed)
+[working-directory("individuals/chicks/switchbot")]
+[group('switchbot')]
+switchbot-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "{{GREEN}}Running switchbot unit tests...{{NORMAL}}"
+    # The script needs Python 3.11+ (datetime.UTC); let uv pick one
+    uv run --no-project --python '>=3.11' python -m unittest test_fetch_switchbot
+
+# View SwitchBot database in Datasette
+[group('switchbot')]
+switchbot-db:
+    just datasette individuals/chicks/switchbot/switchbot.db
+
+# Show SwitchBot database status
+[working-directory("individuals/chicks/switchbot")]
+[group('switchbot')]
+switchbot-status:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    DB_FILE="switchbot.db"
+    if [ ! -f "$DB_FILE" ]; then
+        echo "{{RED}}Error: Database file not found: $DB_FILE{{NORMAL}}"
+        echo "Run 'just fetch-switchbot' to create it."
+        exit 1
+    fi
+    echo "{{GREEN}}SwitchBot Database Status{{NORMAL}}"
+    just _show_db_age "individuals/chicks/switchbot/$DB_FILE"
+    echo ""
+    echo "{{BLUE}}Devices:{{NORMAL}}"
+    sqlite3 -column -header "$DB_FILE" "SELECT mac, model_name, last_seen FROM devices ORDER BY mac;"
+    echo ""
+    echo "{{BLUE}}On-device history:{{NORMAL}}"
+    sqlite3 -column -header "$DB_FILE" "SELECT mac, COUNT(*) AS readings, MIN(recorded_at) AS oldest, MAX(recorded_at) AS newest, ROUND(MIN(temperature_c),1) AS min_c, ROUND(MAX(temperature_c),1) AS max_c FROM history GROUP BY mac;"
+    echo ""
+    echo "{{BLUE}}Latest advertisement observation per device:{{NORMAL}}"
+    sqlite3 -column -header "$DB_FILE" "SELECT o.mac, o.observed_at, o.temperature_c, o.temperature_f, o.humidity, o.battery FROM observations o JOIN (SELECT mac, MAX(ts) AS ts FROM observations GROUP BY mac) l USING (mac, ts) ORDER BY o.mac;"
+    LAST=$(sqlite3 "$DB_FILE" "SELECT success || '|' || COALESCE(notes, '') FROM fetch_history ORDER BY id DESC LIMIT 1;")
+    if [ "${LAST%%|*}" = "0" ]; then
+        echo ""
+        echo "{{RED}}Warning: last history download failed:{{NORMAL}} ${LAST#*|}"
+    fi
