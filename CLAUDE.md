@@ -360,6 +360,7 @@ The repository contains Python programs for data fetching and processing:
   - Downloads on-device history (~67 days at 2-minute intervals on a Meter Plus) over GATT with the unofficial, reverse-engineered read-only commands (`history` table); the Hub 2 doesn't support them
   - Incremental per recording slot; re-checks slot info each batch because the meter drops its oldest readings when full
   - bleak dependency declared via PEP 723 inline metadata (uv auto-installs); bleak is only imported inside the Bluetooth functions, so the unit tests need no dependencies
+  - Unit tests in `test_fetch_switchbot.py` (run with `just switchbot-test`), including a FakeMeter for the download loop
   - See individuals/chicks/switchbot/README.md for full documentation
 
 ### R analysis scripts

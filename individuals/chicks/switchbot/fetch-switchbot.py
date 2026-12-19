@@ -553,7 +553,15 @@ async def download_history(seen: Seen, conn, max_requests: int | None) -> int:
 async def run(args) -> int:
     conn = open_db(args.db)
     print(f"Scanning {args.scan_seconds:g}s for SwitchBot devices...")
-    found = await scan(args.scan_seconds)
+    try:
+        found = await scan(args.scan_seconds)
+    except Exception as exc:  # bleak raises backend-specific errors
+        print(
+            f"Bluetooth scan failed ({type(exc).__name__}: {exc}). Is Bluetooth on, "
+            "and is this terminal allowed to use it? See README.md.",
+            file=sys.stderr,
+        )
+        return 1
     if args.device:
         wanted = {m.upper() for m in args.device}
         found = [s for s in found if s.advert.mac in wanted]
