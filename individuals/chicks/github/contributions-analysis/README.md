@@ -49,6 +49,29 @@ identify seasonal patterns and long-term trends.
 
 ![Contributions Monthly](contributions-monthly.png)
 
+### 4. Monthly Totals for Any GitHub User
+
+Draws the same monthly chart as above for any GitHub user, without the
+employment periods. The script fetches the counts live from the GitHub
+GraphQL API with your `gh` login, covering whole calendar years from the year
+the account was created up to today.
+
+When you graph someone else, a purple line adds the `chicks-net` 12-month
+average. It is calculated from `contributions.db` exactly as
+`analyze-contributions.R` does, so the other user's trend can be compared
+with yours, and it is left out when you graph `chicks-net` itself. On these
+charts the graphed user's own averages are blue (6-month) and orange
+(12-month).
+
+```bash
+just graph-contributions-monthly torvalds
+```
+
+The PNG is saved as `.cache/contributions-monthly-<login>.png` (gitignored)
+and opened for viewing. The counts are what your `gh` login can see on that
+user's profile: public contributions for other users, plus private ones for
+your own account. The caption records when they were fetched.
+
 ## Prerequisites
 
 ```bash
@@ -56,7 +79,7 @@ identify seasonal patterns and long-term trends.
 brew install r
 
 # Install required R packages
-Rscript -e 'install.packages(c("DBI", "RSQLite", "ggplot2", "dplyr", "zoo", "lubridate", "scales"), repos="https://cloud.r-project.org")'
+Rscript -e 'install.packages(c("DBI", "RSQLite", "ggplot2", "dplyr", "zoo", "lubridate", "scales", "jsonlite"), repos="https://cloud.r-project.org")'
 
 # Or use just to save typing and install required R packages!
 just install-r-deps

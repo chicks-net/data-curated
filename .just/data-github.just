@@ -229,6 +229,32 @@ contributions-db:
 analyze-contributions:
     Rscript analyze-contributions.R
 
+# Usage: just graph-contributions-monthly <github-login> (saves the PNG in
+# .cache/ and opens it; requires R and gh). Also draws the chicks-net
+# 12-month average from contributions.db as a purple reference line.
+# Graph any GitHub user's monthly contribution totals from the GitHub API, without employment periods
+[group('github')]
+graph-contributions-monthly USER:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    INSTALL_CMD=$(just _get_install_cmd r r-base)
+    just _require_command Rscript "Install R:\n  $INSTALL_CMD"
+    just _require_command gh "Install gh CLI: https://cli.github.com/"
+
+    user="{{USER}}"
+    if [[ ! "$user" =~ ^[A-Za-z0-9-]+$ ]]; then
+        echo "{{RED}}Error: '$user' is not a valid GitHub login (letters, digits, hyphens){{NORMAL}}"
+        echo "Usage: just graph-contributions-monthly <github-login>"
+        exit 1
+    fi
+
+    out=".cache/contributions-monthly-${user}.png"
+    mkdir -p .cache
+    echo "{{GREEN}}Graphing monthly GitHub contributions for $user...{{NORMAL}}"
+    Rscript individuals/chicks/github/contributions-analysis/graph-contributions-monthly.R "$user" "$out" individuals/chicks/github/contributions.db
+    open "$out"
+
 # Generate star history charts (replicates star-history.com locally via GraphQL)
 [working-directory("individuals/chicks/github/star-history-analysis")]
 [group('github')]

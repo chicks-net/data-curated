@@ -82,6 +82,7 @@ imports modules from `.just/` directory:
 - `just contribution-monthly [MONTHS]` - Show monthly contribution totals (default: 24 months)
 - `just contribution-streaks [LIMIT]` - Show longest contribution streaks (default: 10)
 - `just analyze-contributions` - Analyze contribution trends with visualizations (requires R)
+- `just graph-contributions-monthly <USER>` - Graph any GitHub user's monthly contribution totals from the GitHub API, with your 12-month average as a purple reference line, into `.cache/` and open it (requires R and `gh`)
 - `just analyze-commits` - Analyze commit patterns (by hour, emoji usage) with visualizations (requires R)
 - `just commits-db` - Open commits.db in Datasette browser
 - `just contributions-db` - Open contributions.db in Datasette browser
