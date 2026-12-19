@@ -136,8 +136,8 @@ imports modules from `.just/` directory:
 
 ### SwitchBot commands
 
-- `just fetch-switchbot [args]` - Scan for SwitchBot sensors over Bluetooth, record live advert readings, and download new on-device history (Meter/Meter Plus/Outdoor Meter) into switchbot.db (`--dry-run`, `--no-history`, `--device MAC`, `--max-requests N`)
-- `just switchbot-status` - Show devices, history range, and latest readings
+- `just fetch-switchbot [args]` - Scan for SwitchBot sensors over Bluetooth, record live advert readings, download new on-device history (Meter/Meter Plus/Outdoor Meter) into switchbot.db, and with `--cloud` also download history from SwitchBot's cloud (Hub 2/Meter Plus; needs the account login in `.env`; defaults to 90 days, `--cloud-days N` changes that) (`--dry-run`, `--no-history`, `--device MAC`, `--max-requests N`)
+- `just switchbot-status` - Show devices, on-device and cloud history ranges, and latest readings
 - `just switchbot-test` - Run the switchbot unit tests (no Bluetooth needed)
 - `just switchbot-db` - Open switchbot.db in Datasette browser
 
@@ -354,13 +354,15 @@ The repository contains Python programs for data fetching and processing:
   - Unit tests in `test_count_pages.py` (run with `just pdf-scans-test`)
   - Graphs pages over time via `pdf-pages-analysis/analyze-pdf-pages.R` (`just analyze-pdf-pages`, requires R)
   - See individuals/chicks/pdf-scans/README.md for full documentation
-- `individuals/chicks/switchbot/fetch-switchbot.py` - Fetches SwitchBot temperature/humidity readings over Bluetooth LE
+- `individuals/chicks/switchbot/fetch-switchbot.py` - Fetches SwitchBot temperature/humidity readings over Bluetooth LE and, with `--cloud`, from SwitchBot's cloud
   - Run with: `just fetch-switchbot` (preferred) or `cd individuals/chicks/switchbot && uv run fetch-switchbot.py`
   - Passive scan records live readings from advertisements (`observations` table), including the Hub 2
   - Downloads on-device history (~67 days at 2-minute intervals on a Meter Plus) over GATT with the unofficial, reverse-engineered read-only commands (`history` table); the Hub 2 doesn't support them
   - Incremental per recording slot; re-checks slot info each batch because the meter drops its oldest readings when full
-  - bleak dependency declared via PEP 723 inline metadata (uv auto-installs); bleak is only imported inside the Bluetooth functions, so the unit tests need no dependencies
-  - Unit tests in `test_fetch_switchbot.py` (run with `just switchbot-test`), including a FakeMeter for the download loop
+  - `--cloud` downloads cloud history (one reading a minute, about two years) for each Hub 2 and Meter Plus in the database through the phone app's own undocumented API; it is the Hub 2's only history, runs about an hour behind, and needs the account's `SWITCHBOT_EMAIL`/`SWITCHBOT_PASSWORD` from a gitignored `.env` or the environment (the full-account login, not the Open API token)
+  - Cloud readings go in their own `cloud_history` table (epoch milliseconds, plus light level for the Hub 2); asks for a month at a time, remembers when the cloud's oldest reading has been stored, and defaults to the last 90 days because the data is about 60 MB per device per year (`--cloud-days N` changes that)
+  - bleak dependency declared via PEP 723 inline metadata (uv auto-installs); bleak is only imported inside the Bluetooth functions, so the unit tests need no dependencies; the cloud calls use the standard library
+  - Unit tests in `test_fetch_switchbot.py` (run with `just switchbot-test`), including a FakeMeter for the download loop and a FakeCloud for the cloud download loop
   - See individuals/chicks/switchbot/README.md for full documentation
 
 ### R analysis scripts

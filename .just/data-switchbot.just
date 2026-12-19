@@ -2,15 +2,17 @@
 
 # Examples: just fetch-switchbot --dry-run
 #           just fetch-switchbot --no-history
+#           just fetch-switchbot --cloud
 #           just fetch-switchbot --device EF:80:18:B5:27:C4 --max-requests 10
-# Fetch SwitchBot readings over Bluetooth (adverts + on-device history)
+# Fetch SwitchBot readings over Bluetooth (adverts + on-device history), and
+# with --cloud also the history SwitchBot's cloud holds
 [working-directory("individuals/chicks/switchbot")]
 [group('switchbot')]
 fetch-switchbot *args:
     #!/usr/bin/env bash
     set -euo pipefail
     just _require_command uv "Install with: curl -LsSf https://astral.sh/uv/install.sh | sh"
-    echo "{{GREEN}}Fetching SwitchBot readings over Bluetooth...{{NORMAL}}"
+    echo "{{GREEN}}Fetching SwitchBot readings...{{NORMAL}}"
     # shellcheck disable=SC1083
     uv run fetch-switchbot.py {{ args }}
 
@@ -50,6 +52,14 @@ switchbot-status:
     echo ""
     echo "{{BLUE}}On-device history:{{NORMAL}}"
     sqlite3 -column -header "$DB_FILE" "SELECT mac, COUNT(*) AS readings, MIN(recorded_at) AS oldest, MAX(recorded_at) AS newest, ROUND(MIN(temperature_c),1) AS min_c, ROUND(MAX(temperature_c),1) AS max_c FROM history GROUP BY mac;"
+    echo ""
+    echo "{{BLUE}}Cloud history:{{NORMAL}}"
+    HAS_CLOUD=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cloud_history';")
+    if [ "$HAS_CLOUD" = "0" ]; then
+        echo "none yet; run 'just fetch-switchbot --cloud'"
+    else
+        sqlite3 -column -header "$DB_FILE" "SELECT mac, COUNT(*) AS readings, datetime(MIN(ts_ms) / 1000, 'unixepoch') AS oldest, datetime(MAX(ts_ms) / 1000, 'unixepoch') AS newest, ROUND(MIN(temperature_c),1) AS min_c, ROUND(MAX(temperature_c),1) AS max_c FROM cloud_history GROUP BY mac;"
+    fi
     echo ""
     echo "{{BLUE}}Latest advertisement observation per device:{{NORMAL}}"
     sqlite3 -column -header "$DB_FILE" "SELECT o.mac, o.observed_at, o.temperature_c, o.temperature_f, o.humidity, o.battery FROM observations o JOIN (SELECT mac, MAX(ts) AS ts FROM observations GROUP BY mac) l USING (mac, ts) ORDER BY o.mac;"
