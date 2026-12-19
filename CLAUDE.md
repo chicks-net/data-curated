@@ -17,7 +17,7 @@ Datasette and SQLite.
 - `us-states/` - US state data with CSV, TSV, and SQLite versions
 - `us-cities/` - US city data from Census Bureau (coordinates, population 2010-2020)
 - `good-sites/` - Curated list of useful websites
-- `individuals/` - Personal data collections and projects
+- `individuals/` - Personal data collections and projects (including SwitchBot sensor readings in `individuals/chicks/switchbot/`)
 - `us-presidents/` - US president data
 - `us-restaurants/` - US restaurant density analysis by county (Census API)
 - `.just/` - Shared justfile modules for workflow automation (from template-repo)
@@ -133,6 +133,13 @@ imports modules from `.just/` directory:
 - `just pdf-scans-test` - Run the pdf-scans unit tests (fetch + page counter)
 - `just pdf-scans-db` - Open pdfs.db in Datasette browser
 - `just pdf-scans-status` - Show database statistics (totals, pages counted, trashed count, files by year, largest files; warns when the last fetch recorded failures)
+
+### SwitchBot commands
+
+- `just fetch-switchbot [args]` - Scan for SwitchBot sensors over Bluetooth, record live advert readings, and download new on-device history (Meter/Meter Plus/Outdoor Meter) into switchbot.db (`--dry-run`, `--no-history`, `--device MAC`, `--max-requests N`)
+- `just switchbot-status` - Show devices, history range, and latest readings
+- `just switchbot-test` - Run the switchbot unit tests (no Bluetooth needed)
+- `just switchbot-db` - Open switchbot.db in Datasette browser
 
 ### Games commands
 
@@ -347,6 +354,13 @@ The repository contains Python programs for data fetching and processing:
   - Unit tests in `test_count_pages.py` (run with `just pdf-scans-test`)
   - Graphs pages over time via `pdf-pages-analysis/analyze-pdf-pages.R` (`just analyze-pdf-pages`, requires R)
   - See individuals/chicks/pdf-scans/README.md for full documentation
+- `individuals/chicks/switchbot/fetch-switchbot.py` - Fetches SwitchBot temperature/humidity readings over Bluetooth LE
+  - Run with: `just fetch-switchbot` (preferred) or `cd individuals/chicks/switchbot && uv run fetch-switchbot.py`
+  - Passive scan records live readings from advertisements (`observations` table), including the Hub 2
+  - Downloads on-device history (~67 days at 2-minute intervals on a Meter Plus) over GATT with the unofficial, reverse-engineered read-only commands (`history` table); the Hub 2 doesn't support them
+  - Incremental per recording slot; re-checks slot info each batch because the meter drops its oldest readings when full
+  - bleak dependency declared via PEP 723 inline metadata (uv auto-installs); bleak is only imported inside the Bluetooth functions, so the unit tests need no dependencies
+  - See individuals/chicks/switchbot/README.md for full documentation
 
 ### R analysis scripts
 
