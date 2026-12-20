@@ -135,7 +135,11 @@ extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3" TRIM="true":
             # FORMAT, and ffmpeg can't filter a copied stream. Trimming has
             # to re-encode anyway, so start from the other codec.
             case "$FORMAT" in
-                m4a)  TRIM_ARGS+=(-f "bestaudio[acodec=opus]") ;;
+                m4a)
+                    # With no opus source, yt-dlp keeps an m4a download as
+                    # is: untrimmed, but better than a missing track
+                    TRIM_ARGS+=(-f "bestaudio[acodec=opus]/bestaudio")
+                    ;;
                 opus)
                     TRIM_ARGS+=(-f "bestaudio[acodec^=mp4a]")
                     # yt-dlp sets no opus quality and ffmpeg's default is low

@@ -223,9 +223,10 @@ How it behaves:
   Creative-Tonie. Trimming always re-encodes; with trimming off, m4a and
   opus are copied without re-encoding when the source already matches.
 - Trimmed m4a is made from YouTube's opus audio, and trimmed opus from
-  its AAC audio. A video that doesn't offer the one it needs is skipped
-  with an error, so check for missing tracks if you see the warning at
-  the end. Turning trimming off gets around it; mp3 isn't affected.
+  its AAC audio. If a video has no opus audio, its m4a is kept untrimmed.
+  If it has no AAC audio, opus skips it with an error, so check for
+  missing tracks if you see the warning at the end; turning trimming off
+  gets around that. mp3 isn't affected.
 - Trimming holds each whole track in memory. That's fine for songs, but
   an hour-long mix will use a lot of RAM.
 - One dead or private video doesn't stop the batch; the run finishes and
