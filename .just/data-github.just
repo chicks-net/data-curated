@@ -275,7 +275,7 @@ repo-preview repo:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    cd ~/Documents/git/OtherFolks
+    cd ~/LocalDocuments/OtherFolks
 
     repo_basename=$(basename "{{ repo }}" | sed -e 's/[.]git$//')
 
@@ -293,7 +293,7 @@ repo-preview repo:
     echo "$(pwd) $(du -shx .)"
     repo_dir=$(pwd)
     repo_branch=$(git rev-parse --abbrev-ref HEAD)
-    cd ~/Documents/git/data-curated
+    cd "{{ justfile_directory() }}"
 
     echo "{{BLUE}}calculate daily rankings...{{NORMAL}}"
     ranking_json="/tmp/${repo_basename}.jsonl"
@@ -307,7 +307,7 @@ repo-to-movie repo logo:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    cd ~/Documents/git/OtherFolks
+    cd ~/LocalDocuments/OtherFolks
 
     repo_basename=$(basename "{{ repo }}" | sed -e 's/[.]git$//')
 
@@ -325,7 +325,7 @@ repo-to-movie repo logo:
     echo "$(pwd) $(du -shx .)"
     repo_dir=$(pwd)
     repo_branch=$(git rev-parse --abbrev-ref HEAD)
-    cd ~/Documents/git/data-curated
+    cd "{{ justfile_directory() }}"
 
     echo "{{BLUE}}calculate daily rankings...{{NORMAL}}"
     ranking_json="/tmp/${repo_basename}.jsonl"
