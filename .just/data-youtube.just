@@ -73,12 +73,14 @@ download-youtube-playlists:
 #   just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV ~/Downloads/tonie-mix
 # OUTPUT_DIR is relative to individuals/chicks/youtube (absolute paths and
 # a leading ~ work too; defaults to audio/, which is gitignored). FORMAT:
-# mp3 re-encodes for maximum compatibility; m4a skips re-encoding when the
-# source is AAC (also supported: opus, flac, wav). mp3 and m4a upload fine
-# to a Creative-Tonie at my.tonies.com.
+# mp3 (default), m4a, opus, flac, or wav. mp3 and m4a upload fine to a
+# Creative-Tonie at my.tonies.com. Silence at the start and end of each
+# track is trimmed, which always re-encodes; pass TRIM=false to keep the
+# audio as is (and let m4a/opus copy a matching source untouched):
+#   just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV audio m4a false
 [working-directory("individuals/chicks/youtube")]
 [group('youtube')]
-extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3":
+extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3" TRIM="true":
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -100,6 +102,7 @@ extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3":
     URL='{{PLAYLIST}}'
     OUTPUT_DIR='{{OUTPUT_DIR}}'
     FORMAT='{{FORMAT}}'
+    TRIM='{{TRIM}}'
 
     # Expand a leading ~ (the user's shell usually handles this, but a
     # quoted value like "~/My Tonies" arrives with the tilde intact)
@@ -116,6 +119,34 @@ extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3":
         *)
             echo "{{RED}}Error: unsupported audio format '$FORMAT'{{NORMAL}}"
             echo "Supported formats: mp3, m4a, opus, flac, wav"
+            exit 1
+            ;;
+    esac
+
+    # Trim leading and trailing silence while yt-dlp converts the audio.
+    # silenceremove only trims the front here, so reverse the audio, trim
+    # again, and reverse it back - quiet passages mid-song are left alone.
+    TRIM_ARGS=()
+    case "$TRIM" in
+        true)
+            TRIM_FRONT="silenceremove=start_periods=1:start_threshold=-50dB"
+            PP_ARGS="-af $TRIM_FRONT,areverse,$TRIM_FRONT,areverse"
+            # yt-dlp copies the stream when the source codec already matches
+            # FORMAT, and ffmpeg can't filter a copied stream. Trimming has
+            # to re-encode anyway, so start from the other codec.
+            case "$FORMAT" in
+                m4a)  TRIM_ARGS+=(-f "bestaudio[acodec=opus]") ;;
+                opus)
+                    TRIM_ARGS+=(-f "bestaudio[acodec^=mp4a]")
+                    # yt-dlp sets no opus quality and ffmpeg's default is low
+                    PP_ARGS+=" -b:a 160k"
+                    ;;
+            esac
+            TRIM_ARGS+=(--postprocessor-args "ExtractAudio:$PP_ARGS")
+            ;;
+        false) ;;
+        *)
+            echo "{{RED}}Error: TRIM must be true or false, not '$TRIM'{{NORMAL}}"
             exit 1
             ;;
     esac
@@ -150,6 +181,7 @@ extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3":
         --embed-thumbnail \
         --ignore-errors \
         --no-overwrites \
+        ${TRIM_ARGS[@]+"${TRIM_ARGS[@]}"} \
         -o "$OUTPUT_DIR/%(playlist_index)02d - %(title)s.%(ext)s" \
         "$URL" || EXTRACT_RC=$?
 

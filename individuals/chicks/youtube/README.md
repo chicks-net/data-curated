@@ -199,8 +199,11 @@ just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV
 # Custom output directory (absolute paths work too)
 just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV ~/Downloads/tonie-mix
 
-# m4a instead of mp3 (skips re-encoding when the source is AAC)
+# m4a instead of mp3
 just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV audio m4a
+
+# Leave the silence at the start and end of each track alone
+just extract-youtube-audio PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV audio mp3 false
 ```
 
 How it behaves:
@@ -211,9 +214,14 @@ How it behaves:
   playlist order, which becomes track order on the Tonie.
 - Metadata (title, artist) is embedded so the mytonies app shows real
   track names instead of filenames.
-- mp3 re-encodes for maximum compatibility; m4a avoids re-encoding when
-  the source is AAC. opus, flac, and wav also work. mp3 and m4a upload
-  fine to a Creative-Tonie.
+- Silence (below -50dB) is trimmed from the start and end of each track;
+  quiet passages mid-song are left alone. Trimming stops at the first
+  sound, so a click before the music keeps whatever follows it. Files
+  that are already extracted don't get trimmed on a re-run - delete them
+  first.
+- mp3, m4a, opus, flac, and wav all work. mp3 and m4a upload fine to a
+  Creative-Tonie. Trimming always re-encodes; with trimming off, m4a and
+  opus are copied without re-encoding when the source already matches.
 - One dead or private video doesn't stop the batch; the run finishes and
   reports any failures after the summary.
 - Re-runs skip tracks that are already extracted. Filenames key off the
