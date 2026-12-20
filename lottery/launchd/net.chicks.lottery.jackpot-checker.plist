@@ -11,12 +11,12 @@
     <array>
         <string>/opt/homebrew/bin/go</string>
         <string>run</string>
-        <string>/Users/chicks/Documents/git/data-curated/lottery/jackpot-checker.go</string>
+        <string>/Users/chicks/LocalDocuments/git/data-curated/lottery/jackpot-checker.go</string>
     </array>
 
     <!-- Working directory for the script -->
     <key>WorkingDirectory</key>
-    <string>/Users/chicks/Documents/git/data-curated/lottery</string>
+    <string>/Users/chicks/LocalDocuments/git/data-curated/lottery</string>
 
     <!-- Run every 4 hours (14400 seconds) -->
     <key>StartInterval</key>
@@ -28,11 +28,11 @@
 
     <!-- Standard output log file -->
     <key>StandardOutPath</key>
-    <string>/Users/chicks/Documents/git/data-curated/lottery/jackpot-checker.log</string>
+    <string>/Users/chicks/LocalDocuments/git/data-curated/lottery/jackpot-checker.log</string>
 
     <!-- Standard error log file -->
     <key>StandardErrorPath</key>
-    <string>/Users/chicks/Documents/git/data-curated/lottery/jackpot-checker.err</string>
+    <string>/Users/chicks/LocalDocuments/git/data-curated/lottery/jackpot-checker.err</string>
 
     <!-- Environment variables -->
     <key>EnvironmentVariables</key>
