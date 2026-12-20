@@ -222,6 +222,12 @@ How it behaves:
 - mp3, m4a, opus, flac, and wav all work. mp3 and m4a upload fine to a
   Creative-Tonie. Trimming always re-encodes; with trimming off, m4a and
   opus are copied without re-encoding when the source already matches.
+- Trimmed m4a is made from YouTube's opus audio, and trimmed opus from
+  its AAC audio. A video that doesn't offer the one it needs is skipped
+  with an error, so check for missing tracks if you see the warning at
+  the end. Turning trimming off gets around it; mp3 isn't affected.
+- Trimming holds each whole track in memory. That's fine for songs, but
+  an hour-long mix will use a lot of RAM.
 - One dead or private video doesn't stop the batch; the run finishes and
   reports any failures after the summary.
 - Re-runs skip tracks that are already extracted. Filenames key off the
