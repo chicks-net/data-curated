@@ -651,6 +651,9 @@ update-the-tower:
 
     git add individuals/chicks/games/the-tower
 
+    echo "For copy and paste:   [games] The Tower: update data and graphs"
+    just games-emojis
+
 # Suggest 3 unused emojis for games commit titles (-v lists the used ones)
 [group('games')]
 games-emojis VERBOSE="":
