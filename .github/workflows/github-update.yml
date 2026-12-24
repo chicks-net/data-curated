@@ -155,7 +155,7 @@ jobs:
         # (DPKG_MAINTSCRIPT_* now set via `sudo env`); verified against the
         # exact failing cache blob with v2.0.3 on Dec 4 (test run 47440167367,
         # awalsh128/cache-apt-pkgs-action#323 comment 7426222717).
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
+        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
         with:
           packages: >-
             cmake libcurl4-openssl-dev libfontconfig1-dev libfreetype6-dev
