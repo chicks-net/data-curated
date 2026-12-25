@@ -185,6 +185,15 @@ It reports the track count and total duration, flags videos that have no
 duration data, and notes whether the total fits within a 90-minute
 Creative-Tonie.
 
+It also guesses how long the playlist will run as mp3s. `extract-youtube-audio`
+trims silence from both ends of each track, and three playlists checked in
+December 2026 came out 2.4-3.5% shorter than YouTube's numbers, so the
+recipe knocks off 3%. Your mileage may vary: most tracks lose only a few
+seconds, but a music video with a long quiet intro or outro can lose a
+minute. A playlist a little over 90 minutes gets a "probably fits once
+trimmed" note instead of a warning; check the real mp3 total after
+extracting before you load up the Tonie.
+
 ## Audio Extraction
 
 The `extract-youtube-audio` recipe turns a playlist into audio files - handy
