@@ -205,7 +205,8 @@ extract-youtube-audio PLAYLIST OUTPUT_DIR="audio" FORMAT="mp3" TRIM="true":
 #   just playlist-length 'https://youtube.com/playlist?list=PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV'
 #   just playlist-length PLj1L6ffGFWPsNl__2w5oIW8NBAPWGV6tV
 #   just playlist-length cover_songs.json
-# Also notes whether the total fits a 90-minute Creative-Tonie.
+# Also estimates the length after extract-youtube-audio's silence trimming
+# (a rough ~3% guess) and notes whether it fits a 90-minute Creative-Tonie.
 [working-directory("individuals/chicks/youtube")]
 [group('youtube')]
 playlist-length PLAYLIST:
@@ -250,28 +251,48 @@ playlist-length PLAYLIST:
     MISSING=$(jq '[.entries[]? | select(.duration == null)] | length' "$TMP_JSON")
     SECS=$(jq '[.entries[]?.duration // 0] | add // 0' "$TMP_JSON" | cut -d. -f1)
 
-    if (( SECS >= 3600 )); then
-        DURATION="$(( SECS / 3600 ))h $(( (SECS % 3600) / 60 ))m"
-    elif (( SECS >= 60 )); then
-        DURATION="$(( SECS / 60 ))m $(( SECS % 60 ))s"
-    else
-        DURATION="${SECS}s"
-    fi
+    fmt_duration() {
+        local s=$1
+        if (( s >= 3600 )); then
+            echo "$(( s / 3600 ))h $(( (s % 3600) / 60 ))m"
+        elif (( s >= 60 )); then
+            echo "$(( s / 60 ))m $(( s % 60 ))s"
+        else
+            echo "${s}s"
+        fi
+    }
+    DURATION=$(fmt_duration "$SECS")
+
+    # extract-youtube-audio trims leading/trailing silence by default, so
+    # the mp3s come out shorter than YouTube's durations. Comparing three
+    # extracted playlists against their metadata (Dec 2026), the mp3s ran
+    # 2.4-3.5% shorter: a few seconds per typical track, up to a minute for
+    # music videos with long quiet intros or outros. 3% splits the
+    # difference; it's a rule of thumb, not a promise.
+    TRIM_PCT=3
+    TRIMMED=$(( SECS * (100 - TRIM_PCT) / 100 ))
+    TRIMMED_DURATION=$(fmt_duration "$TRIMMED")
 
     echo ""
     echo "{{BLUE}}Playlist:{{NORMAL}} $TITLE"
     echo "{{BLUE}}Videos:{{NORMAL}}   $COUNT"
     echo "{{BLUE}}Duration:{{NORMAL}} $DURATION ($SECS seconds)"
+    echo "{{BLUE}}As mp3s:{{NORMAL}}  ~$TRIMMED_DURATION (~$TRIMMED seconds) after silence trimming"
+    echo "          (a guess: ~${TRIM_PCT}% shorter, your mileage may vary - videos with"
+    echo "          long quiet intros or outros trim more, ones without trim less)"
 
     if (( MISSING > 0 )); then
         echo "{{YELLOW}}Note:{{NORMAL}} $MISSING video(s) have no duration data and count as 0"
     fi
 
     # A Creative-Tonie holds 90 minutes - the point of the exercise
-    if (( SECS > 5400 )); then
-        echo "{{YELLOW}}Warning: over 90 minutes - a Creative-Tonie only holds 90.{{NORMAL}}"
-    else
+    if (( SECS <= 5400 )); then
         echo "{{GREEN}}Fits on a Creative-Tonie (90-minute capacity).{{NORMAL}}"
+    elif (( TRIMMED <= 5400 )); then
+        echo "{{YELLOW}}Over 90 minutes on YouTube, but probably fits on a Creative-Tonie{{NORMAL}}"
+        echo "{{YELLOW}}once trimmed - YMMV, so check the mp3 total after extracting.{{NORMAL}}"
+    else
+        echo "{{YELLOW}}Warning: over 90 minutes even after trimming - a Creative-Tonie only holds 90.{{NORMAL}}"
     fi
 
 # Create the "All Liked Music Videos" YouTube playlist: music videos
